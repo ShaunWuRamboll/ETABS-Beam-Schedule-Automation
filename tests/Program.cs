@@ -12,6 +12,18 @@ if (args.Length is 4 or 5 && args[0] == "--mapping-workbooks")
     WorkbookMappingVerification.Run(args[1], args[2], args[3], options);
     return;
 }
+if (args.Length is 4 or 5 && args[0] == "--post-review-workbooks")
+{
+    bool allowOneToManyTest = args.Length == 5 && args[4] == "--allow-one-to-many-test";
+    if (args.Length == 5 && !allowOneToManyTest)
+        throw new ArgumentException("The optional fifth argument must be --allow-one-to-many-test.");
+    var result = PostReviewExport.Process(args[1], args[2], args[3], allowOneToManyTest);
+    Console.WriteLine($"Post-review export completed: {result.AcceptedLinks} accepted visual links, "
+        + $"{result.ActiveLinks} active links, {result.SkippedConflicts} skipped conflicts, "
+        + $"{result.IfcRows} IFC rows, {result.ConnectedTopPairs} connected top pairs, "
+        + $"{result.UnmatchedIfcRows} highlighted unmatched Revit beams.");
+    return;
+}
 if (args.Length == 2 && args[0] == "--decision-fixture")
 {
     RevitMappingTests.WriteDecisionFixture(args[1]);
@@ -211,6 +223,7 @@ try
     Check(File.ReadAllLines(csv).Length == 7 && File.ReadLines(csv).First().Contains("\"Station from I (mm)\"")
         && File.ReadAllText(csv).Contains("\"0.125\""), "CSV must retain station rows and their full precision.");
     RevitMappingTests.Run(directory, report, summary);
+    PostReviewExportTests.Run(directory);
 }
 finally
 {

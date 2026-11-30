@@ -17,6 +17,8 @@ internal sealed class BeamScheduleForm : Form
     private readonly TextBox cover, barDiameters, maxLayers, verticalSpacing;
     private readonly TextBox linkDiameters, linkLegs, minLinkSpacing, maxLinkSpacing, linkSpacingStep;
     private readonly TextBox revitWorkbook;
+    private readonly TextBox reviewedWorkbook;
+    private readonly CheckBox allowOneToManyTest;
     private readonly Dictionary<string, (TextBox Input, string DefaultText)> mappingSettings = new();
 
     public BeamScheduleForm(cSapModel model)
@@ -158,6 +160,32 @@ internal sealed class BeamScheduleForm : Form
         mappingSection.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 100);
         mappingSection.MinimumSize = new Size(labelWidth + 140, 0);
 
+        var postReviewPage = CreatePage("Post-review BIMster", tabs);
+        var postReviewSection = CreateSection("Reviewed workbook processing");
+        postReviewPage.Controls.Add(postReviewSection);
+        AddNote(postReviewSection, "After engineering review, process the saved ETABS workbook to refresh Revit mark links "
+            + "and create an IFC table using the shared BIMster schema. Source workbooks are never overwritten.");
+        reviewedWorkbook = AddText(postReviewSection, "Reviewed ETABS workbook (.xlsx)", "");
+        var reviewedButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        var browseReviewed = new Button { Text = "Browse...", AutoSize = true };
+        browseReviewed.Click += (_, _) => BrowseWorkbook(reviewedWorkbook, "Select reviewed ETABS workbook");
+        var clearReviewed = new Button { Text = "Clear", AutoSize = true };
+        clearReviewed.Click += (_, _) => reviewedWorkbook.Clear();
+        reviewedButtons.Controls.Add(browseReviewed);
+        reviewedButtons.Controls.Add(clearReviewed);
+        AddWideControl(postReviewSection, reviewedButtons);
+        allowOneToManyTest = new CheckBox
+        {
+            AutoSize = true,
+            Text = "TEST ONLY: activate every current Accept decision, including one-to-many links"
+        };
+        AddWideControl(postReviewSection, allowOneToManyTest);
+        AddNote(postReviewSection, "Without the test option, accepted decisions that reuse an ETABS or Revit beam remain inactive. "
+            + "Unknown endpoint direction uses the larger I/J top detail at both ends; bottom detail uses the maximum area per Revit mark.");
+        var processReviewed = new Button { Text = "Process reviewed workbook and export IFC", AutoSize = true };
+        processReviewed.Click += ProcessReviewedWorkbook;
+        AddWideControl(postReviewSection, processReviewed);
+
         var reviewSection = CreateSection("Included information");
         outputPage.Controls.Add(reviewSection);
         AddNote(reviewSection, "Exports include beam identification, geometry, demands and ETABS warnings and errors. "
@@ -173,6 +201,9 @@ internal sealed class BeamScheduleForm : Form
         };
         var close = new Button { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
         var generate = new Button { Text = "Export schedule", AutoSize = true };
+        bool IsPostReviewTabSelected() => ReferenceEquals(tabs.SelectedTab, postReviewPage.Parent);
+        tabs.SelectedIndexChanged += (_, _) => generate.Enabled = !IsPostReviewTabSelected();
+        generate.Enabled = !IsPostReviewTabSelected();
         generate.Click += Generate_Click;
         buttons.Controls.Add(close);
         buttons.Controls.Add(generate);
@@ -217,6 +248,10 @@ internal sealed class BeamScheduleForm : Form
         {
             UseWaitCursor = true;
             bool isWorkbook = Path.GetExtension(dialog.FileName).Equals(".xlsx", StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(reviewedWorkbook.Text)
+                && string.Equals(Path.GetFullPath(reviewedWorkbook.Text.Trim()), Path.GetFullPath(dialog.FileName),
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The export cannot overwrite the reviewed ETABS workbook selected in Post-review BIMster.");
             RevitScheduleData? revit = null;
             RevitMappingOptions? mappingOptions = null;
             string revitPath = revitWorkbook.Text.Trim();
@@ -314,6 +349,75 @@ internal sealed class BeamScheduleForm : Form
             MessageBox.Show(this, $"Could not export mapping review:\n{ex.Message}", Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally { UseWaitCursor = false; }
+    }
+
+    private bool BrowseWorkbook(TextBox target, string title)
+    {
+        using var picker = new OpenFileDialog
+        {
+            Title = title,
+            Filter = "Excel workbook (*.xlsx)|*.xlsx",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (picker.ShowDialog(this) != DialogResult.OK) return false;
+        target.Text = picker.FileName;
+        return true;
+    }
+
+    private void ProcessReviewedWorkbook(object? sender, EventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(reviewedWorkbook.Text))
+        {
+            MessageBox.Show(this, "Select the reviewed ETABS workbook.",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        using var summaryDialog = new SaveFileDialog
+        {
+            Title = "Save processed ETABS workbook",
+            FileName = Path.GetFileNameWithoutExtension(reviewedWorkbook.Text) + " - BIMster processed.xlsx",
+            Filter = "Excel workbook (*.xlsx)|*.xlsx",
+            DefaultExt = "xlsx",
+            AddExtension = true,
+            OverwritePrompt = true
+        };
+        if (summaryDialog.ShowDialog(this) != DialogResult.OK) return;
+        using var ifcDialog = new SaveFileDialog
+        {
+            Title = "Save BIMster IFC table",
+            InitialDirectory = Path.GetDirectoryName(summaryDialog.FileName),
+            FileName = Path.GetFileNameWithoutExtension(summaryDialog.FileName) + " - IFC.xlsx",
+            Filter = "Excel workbook (*.xlsx)|*.xlsx",
+            DefaultExt = "xlsx",
+            AddExtension = true,
+            OverwritePrompt = true
+        };
+        if (ifcDialog.ShowDialog(this) != DialogResult.OK) return;
+
+        try
+        {
+            UseWaitCursor = true;
+            var result = PostReviewExport.Process(reviewedWorkbook.Text.Trim(),
+                summaryDialog.FileName, ifcDialog.FileName, allowOneToManyTest.Checked);
+            MessageBox.Show(this, $"Processed {result.ActiveLinks} active links and {result.IfcRows} IFC rows."
+                + $"\nAccepted visual links: {result.AcceptedLinks}; conflicts left inactive: {result.SkippedConflicts}."
+                + $"\nSummary rows with Revit Marks: {result.SummaryRowsWithMarks}; connected top-end pairs: {result.ConnectedTopPairs}."
+                + $"\nUnmatched Revit beams highlighted with blank details: {result.UnmatchedIfcRows}."
+                + $"\nProcessed workbook: {summaryDialog.FileName}\nIFC table: {ifcDialog.FileName}"
+                + (allowOneToManyTest.Checked ? "\nTEST MODE: one-to-many accepted links were activated." : ""),
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not process the reviewed workbook:\n{ex.Message}",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            UseWaitCursor = false;
+        }
     }
 
     private RevitMappingOptions ReadMappingOptions()

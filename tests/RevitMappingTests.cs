@@ -331,7 +331,7 @@ internal static class RevitMappingTests
         Check(WithShortLimit(target with { Level = "4th Storey" }).VisualCandidates.Count == 0,
             "The review screen must still exclude cross-level pairs.");
         var reviewRows = MappingDecisionSheets.Rows(new MappingReview(overLimit));
-        Check(Equals(reviewRows.Visual.Single(r => Equals(r[0], "VR-001"))[7], link.Measurements.LongerCoverage),
+        Check(Equals(reviewRows.Visual.Single(r => Equals(r[0], "VR-001"))[6], link.Measurements.LongerCoverage),
             "Visual Review must contain the projected longer-span overlap.");
         using (var z = ZipFile.OpenRead(WriteDecisionFixture(Path.Combine(directory, "over-limit.xlsx"), overLimit)))
         using (var s = z.GetEntry("ppt/slides/slide1.xml")!.Open())
@@ -377,8 +377,33 @@ internal static class RevitMappingTests
                 "Each workbook review ID must appear beside both beams and in the slide footer.");
         using var workbook = ZipFile.OpenRead(file);
         using var queue = workbook.GetEntry("xl/worksheets/sheet3.xml")!.Open();
-        Check(XDocument.Load(queue).Descendants(X + "formula1").Single().Value == "\"Accept,Reject,Defer\"",
-            "Visual Review must emit the decision dropdown.");
+        var queueXml = XDocument.Load(queue);
+        var validation = queueXml.Descendants(X + "dataValidation").Single();
+        Check(validation.Element(X + "formula1")!.Value == "\"Accept,Reject,Defer\""
+            && (string?)validation.Attribute("sqref") == "P2:P3",
+            "Visual Review must emit the decision dropdown in the shifted Decision column.");
+        var headers = queueXml.Descendants(X + "row").First().Elements(X + "c")
+            .Select(cell => string.Concat(cell.Descendants(X + "t").Select(text => text.Value))).ToArray();
+        Check(headers.SequenceEqual(MappingDecisionSheets.VisualHeaders)
+            && headers.Contains("Revit mark name") && !headers.Contains("Slide number"),
+            "Visual Review headers must use the Revit mark name and omit the slide number.");
+        var effectiveHeaders = MappingDecisionSheets.EffectiveHeaders;
+        Check(effectiveHeaders.Contains("Revit mark name") && !effectiveHeaders.Contains("Revit display name"),
+            "Effective Links must label the Revit mark name consistently.");
+        string visualFormula = queueXml.Descendants(X + "c").Single(cell => (string?)cell.Attribute("r") == "S2")
+            .Element(X + "f")!.Value;
+        Check(visualFormula.Contains("SUBSTITUTE(C2,") && visualFormula.Contains("SUBSTITUTE(E2,")
+            && visualFormula.Contains("SUBSTITUTE(O2,"),
+            "Visual decision checks must use the shifted ETABS ID, Revit ID and mapping run cells.");
+        using var effectiveSheet = workbook.GetEntry("xl/worksheets/sheet4.xml")!.Open();
+        var effectiveXml = XDocument.Load(effectiveSheet);
+        var stateFormulas = effectiveXml.Descendants(X + "c")
+            .Where(cell => ((string?)cell.Attribute("r"))?.StartsWith("K", StringComparison.Ordinal) == true)
+            .Select(cell => cell.Element(X + "f")?.Value).Where(formula => formula != null).ToArray();
+        Check(stateFormulas.Length == 2 && stateFormulas.All(formula => formula!.Contains("'Visual Review'!$C$2:$C$3")
+            && formula.Contains("'Visual Review'!$E$2:$E$3") && formula.Contains("'Visual Review'!$O$2:$O$3")
+            && formula.Contains("'Visual Review'!$P$2:$P$3")),
+            "Effective Links formulas must use the shifted Visual Review key and decision ranges.");
     }
 
     internal static string WriteDecisionFixture(string workbook, RevitMappingResult? mapping = null)

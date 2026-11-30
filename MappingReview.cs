@@ -52,12 +52,12 @@ internal sealed class MappingReview
 
 internal static class MappingDecisionSheets
 {
-    internal static readonly string[] VisualHeaders = { "Review ID", "Level", "Slide number", "ETABS Unique ID",
-        "ETABS display name", "Revit ElementId", "Revit display name", "Longer-span coverage",
+    internal static readonly string[] VisualHeaders = { "Review ID", "Level", "ETABS Unique ID",
+        "ETABS display name", "Revit ElementId", "Revit mark name", "Longer-span coverage",
         "Shorter-span coverage", "Angle (degrees)", "Lateral (mm)", "Vertical (mm)", "Start difference (mm)",
         "End difference (mm)", "Reason not auto-assigned", "Mapping run ID", "Decision", "Reviewer", "Notes", "Decision check" };
     internal static readonly string[] EffectiveHeaders = { "Review ID", "Level", "ETABS Unique ID", "ETABS display name",
-        "Revit ElementId", "Revit display name", "Mapping run ID", "Automatic pass", "Automatic group", "Baseline",
+        "Revit ElementId", "Revit mark name", "Mapping run ID", "Automatic pass", "Automatic group", "Baseline",
         "Decision state", "Effective status", "Active", "ETABS Story", "Revit Level", "Review provenance" };
 
     internal static (List<object?[]> Visual, List<object?[]> Effective) Rows(MappingReview review)
@@ -81,12 +81,12 @@ internal static class MappingDecisionSheets
             int v = visual.Count + 1, e = effective.Count + 1;
             var m = pair.Metrics;
             string visualKeys = string.Join(",", Match(EffectiveRange("A"), $"A{v}"),
-                Match(EffectiveRange("C"), $"D{v}"), Match(EffectiveRange("E"), $"F{v}"),
-                Match(EffectiveRange("G"), $"P{v}"));
+                Match(EffectiveRange("C"), $"C{v}"), Match(EffectiveRange("E"), $"E{v}"),
+                Match(EffectiveRange("G"), $"O{v}"));
             string effectiveKeys = string.Join(",", Match(VisualRange("A"), $"A{e}"),
-                Match(VisualRange("D"), $"C{e}"), Match(VisualRange("F"), $"E{e}"),
-                Match(VisualRange("P"), $"G{e}"));
-            string DecisionCount(string value) => $"COUNTIFS({effectiveKeys},{VisualRange("Q")},\"{value}\")";
+                Match(VisualRange("C"), $"C{e}"), Match(VisualRange("E"), $"E{e}"),
+                Match(VisualRange("O"), $"G{e}"));
+            string DecisionCount(string value) => $"COUNTIFS({effectiveKeys},{VisualRange("P")},\"{value}\")";
             string state = $"IF(COUNTIFS({effectiveKeys})=0,\"Stale / missing\",IF(COUNTIFS({effectiveKeys})>1,\"Conflict: duplicate decision key\"," +
                 $"IF({DecisionCount("Accept")}=1,\"Accept\",IF({DecisionCount("Reject")}=1,\"Reject\"," +
                 $"IF({DecisionCount("Defer")}=1,\"Defer\",IF({DecisionCount("")}=1,\"Pending\",\"Invalid decision\"))))))";
@@ -95,7 +95,7 @@ internal static class MappingDecisionSheets
             string status = $"IF(K{e}<>\"Accept\",K{e},IF(OR({Claims("C", "J", "Automatic")}>0," +
                 $"{Claims("E", "J", "Automatic")}>0,{Claims("C", "K", "Accept")}>1,{Claims("E", "K", "Accept")}>1)," +
                 "\"Conflict: beam already claimed\",\"Visual override\"))";
-            visual.Add(new object?[] { pair.Id, pair.Level, (double)pair.Slide, pair.Etabs.StableId, pair.Etabs.DisplayName,
+            visual.Add(new object?[] { pair.Id, pair.Level, pair.Etabs.StableId, pair.Etabs.DisplayName,
                 pair.Revit.StableId, pair.Revit.DisplayName, m.LongerCoverage, m.ShorterCoverage, m.Angle,
                 m.Lateral, m.Vertical, m.StartDifference, m.EndDifference, pair.Reason, mapping.RunId, null, null, null,
                 new SpreadsheetFormula($"IF(COUNTIFS({visualKeys})=1,\"Current\",\"Stale decision key\")", "Current") });

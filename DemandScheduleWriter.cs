@@ -190,7 +190,7 @@ internal static class DemandScheduleWriter
             for (int i = 1; i <= headers.Length; i++)
             {
                 string column = i.ToString(CultureInfo.InvariantCulture);
-                string width = visual && i is 15 or 16 or 19 ? "38" : "19";
+                string width = visual && i is 14 or 15 or 18 ? "38" : "19";
                 Empty(xml, "col", ("min", column), ("max", column), ("width", width), ("customWidth", "1"));
             }
             xml.WriteEndElement();
@@ -206,7 +206,8 @@ internal static class DemandScheduleWriter
                 xml.WriteAttributeString("type", "list");
                 xml.WriteAttributeString("allowBlank", "1");
                 xml.WriteAttributeString("showErrorMessage", "1");
-                xml.WriteAttributeString("sqref", $"Q2:Q{rows.Count}");
+                string decisionColumn = ColumnName(Array.IndexOf(headers, "Decision"));
+                xml.WriteAttributeString("sqref", $"{decisionColumn}2:{decisionColumn}{rows.Count}");
                 xml.WriteElementString("formula1", "\"Accept,Reject,Defer\"");
                 xml.WriteEndElement();
                 xml.WriteEndElement();
@@ -357,8 +358,8 @@ internal static class DemandScheduleWriter
             {
                 bool areaRatio = summary && (i >= BeamScheduleSummary.OutputHeaders.Length
                     || BeamScheduleSummary.OutputHeaders[i].EndsWith(" area ratio", StringComparison.Ordinal));
-                xml.WriteAttributeString("s", visualReview && i is 7 or 8 ? "7"
-                    : visualReview && i == 2 ? "4" : areaRatio || preciseNumbers ? "5" : "4");
+                xml.WriteAttributeString("s", visualReview && i is 6 or 7 ? "7"
+                    : areaRatio || preciseNumbers ? "5" : "4");
             }
             else if (value is string && (preciseNumbers || summary && i >= BeamScheduleSummary.OutputHeaders.Length))
                 xml.WriteAttributeString("s", "6");

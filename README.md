@@ -250,6 +250,9 @@ do not copy decision cells to a different run. Excel recalculates **Effective
 Links** using the run and stable beam IDs. Filter `Active` to `Yes` for the
 usable set: it includes all automatic groups plus non-conflicting accepted
 overrides. Conflicting or stale decisions stay inactive and are reported.
+Both sheets label the Revit display value **Revit mark name**; if a mark is
+missing, it falls back to the Revit ElementId. The review ID links each
+candidate to its PowerPoint annotations.
 
 Totals count **distinct model lines separately**, not segment-link rows.
 **Full match** means all valid lines are linked and none skipped; otherwise
@@ -264,16 +267,58 @@ reinforcement, or model freshness. Neither model nor the source Revit workbook
 is modified, and the export cannot overwrite the selected Revit source.
 Project workbooks are not required for tests; all mapping fixtures are synthetic.
 
+## Post-review BIMster export
+
+Use the **Post-review BIMster** tab after editing and saving the engineering
+decisions in **Visual Review**. Select the reviewed ETABS workbook, then save
+separate processed-workbook and IFC outputs. The processor updates the mapping
+and effective-link sheets, adds linked Revit Marks to the beam summary, and
+creates the IFC workbook using the fixed BIMster schema. No IFC reference file
+is needed; schema fields without corresponding data in the ETABS/Revit schedule
+are left blank. The general **Export schedule** button is disabled while this
+tab is selected; use **Process reviewed workbook and export IFC** instead.
+
+Current accepted decisions activate only when they do not reuse an ETABS beam
+or Revit ElementId already linked by another active decision. Conflicting
+accepts stay inactive unless **TEST ONLY: activate every current Accept
+decision, including one-to-many links** is enabled; this option is for
+evaluation, not an engineering-approved export. Connected alphabetic mark
+sequences (for example `1B10` to `1B10a` to `1B10b`) use the larger
+top-reinforcement area at each adjoining end. For unknown endpoint direction,
+the larger I/J top detail is used at both ends. The largest bottom-reinforcement
+area is repeated at all three bottom positions for each mark. Review the
+generated output before issuing it; this processing does not verify design
+adequacy or detailing.
+
+Recorded Revit beams without an active link are retained as yellow IFC rows
+with their ElementId, level and mark where available; their other fields remain
+blank for review. They do not participate in reinforcement continuity. A mark
+not recorded in the input is not invented, and a missing suffix does not make
+the surrounding marks consecutive. Within each level, IFC rows are ordered
+naturally by mark so that `1B2`, `1B2a` and `1B2b` precede `1B10`.
+
 This follows CSI's [.NET 8 plugin example](https://web.wiki.csiamerica.com/wiki/spaces/kb/pages/2011456/NET+8+Plugin+Example+-+All+Products).
 ETABS uses .NET 8, not the separate legacy .NET Framework product.
 
 ## Test
 
-Run the summary, reinforcement, synthetic Revit mapping and workbook tests with:
+Run the summary, reinforcement, synthetic Revit mapping, post-review mapping
+and IFC export tests with:
 
 ```powershell
 dotnet run --project .\tests\BeamScheduleTests.csproj -c Release
 ```
+
+To run the post-review processor against a reviewed workbook and write separate
+processed-workbook and IFC outputs:
+
+```powershell
+dotnet run --project .\tests\BeamScheduleTests.csproj -c Release -- --post-review-workbooks `
+  "C:\path\Reviewed ETABS.xlsx" "C:\path\Processed ETABS.xlsx" "C:\path\BIMster IFC.xlsx"
+```
+
+Append `--allow-one-to-many-test` to exercise conflicting accepted visual links;
+this is test-only and does not indicate engineering approval.
 
 Optional offline verification against the full Grasshopper trial inputs:
 

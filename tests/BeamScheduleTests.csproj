@@ -21,6 +21,7 @@
     <Compile Include="..\MappingReview.cs" Link="MappingReview.cs" />
     <Compile Include="..\MappingReviewDeck.cs" Link="MappingReviewDeck.cs" />
     <Compile Include="..\MappingReviewExport.cs" Link="MappingReviewExport.cs" />
+    <Compile Include="..\PostReviewExport.cs" Link="PostReviewExport.cs" />
     <Reference Include="CSiAPIv1">
       <HintPath>$(EtabsApiPath)</HintPath>
     </Reference>
