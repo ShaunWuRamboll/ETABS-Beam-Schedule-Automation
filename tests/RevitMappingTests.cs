@@ -334,7 +334,7 @@ internal static class RevitMappingTests
         Check(Equals(reviewRows.Visual.Single(r => Equals(r[0], "VR-001"))[6], link.Measurements.LongerCoverage),
             "Visual Review must contain the projected longer-span overlap.");
         using (var z = ZipFile.OpenRead(WriteDecisionFixture(Path.Combine(directory, "over-limit.xlsx"), overLimit)))
-        using (var s = z.GetEntry("ppt/slides/slide1.xml")!.Open())
+        using (var s = z.GetEntry("ppt/slides/slide2.xml")!.Open())
         {
             var labels = XDocument.Load(s).Descendants().Where(e => e.Name.LocalName == "t").Select(e => e.Value).ToArray();
             Check(labels.Contains("Revit extension / ETABS extension") && labels.Contains("66.67%") && labels.Count(t => t == "VR-001") == 3,
@@ -356,10 +356,18 @@ internal static class RevitMappingTests
         string file = Path.Combine(directory, "visual-review.xlsx");
         string deck = WriteDecisionFixture(file, ambiguous);
         using var zip = ZipFile.OpenRead(deck);
-        using var slide = zip.GetEntry("ppt/slides/slide1.xml")!.Open();
-        var xml = XDocument.Load(slide);
         XNamespace p = "http://schemas.openxmlformats.org/presentationml/2006/main";
         XNamespace a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        using (var settingsSlide = zip.GetEntry("ppt/slides/slide1.xml")!.Open())
+        {
+            var settingsText = XDocument.Load(settingsSlide).Descendants(a + "t").Select(t => t.Value).ToArray();
+            Check(settingsText.Contains("Current mapping settings")
+                && settingsText.Contains("ETABS split-group outer overhang")
+                && settingsText.Contains("350 mm"),
+                "The first PowerPoint slide must summarize the mapping settings used for the run.");
+        }
+        using var slide = zip.GetEntry("ppt/slides/slide2.xml")!.Open();
+        var xml = XDocument.Load(slide);
         XElement NamedShape(string name) => xml.Descendants(p + "sp")
             .Single(s => (string?)s.Element(p + "nvSpPr")?.Element(p + "cNvPr")?.Attribute("name") == name);
         var text = xml.Descendants(a + "t").Select(t => t.Value).ToArray();
@@ -449,7 +457,7 @@ internal static class RevitMappingTests
         }).ToArray();
         summary = new SummaryTable(labelledRows);
         var mapped = BeamScheduleSummary.WithRevitMapping(summary, imported,
-            RevitMappingOptions.Default with { EndpointTolerance = 15, RunnerUpMargin = 30 });
+            RevitMappingOptions.Default with { EndpointTolerance = 15, RunnerUpMargin = 30, SplitOverhang = 425 });
         Check(mapped.Rows.Zip(summary.Rows).All(p => p.First.Take(summary.ColumnHeaders.Count).SequenceEqual(p.Second)),
             "All original reinforcement values and formula objects must be preserved.");
         var scoped = BeamScheduleSummary.WithRevitMapping(new(new[] { summary.Rows[0] }), imported);
@@ -513,7 +521,8 @@ internal static class RevitMappingTests
                 && SettingValue("Minimum shared span / group coverage") == "0.85"
                 && SettingValue("Review split vertical offset (mm)") == "100"
                 && SettingValue("Offset / chain vertical offset (mm)") == "750"
-                && SettingValue("End-extension / chain outer-end limit (mm)") == "1500",
+                && SettingValue("One-to-one / chain outer-end limit (mm)") == "1500"
+                && SettingValue("Maximum ETABS split-group overhang (mm)") == "425",
                 "The written Excel workbook must report the selected settings.");
             var types = audit.Descendants(X + "row").Select(r => r.Elements(X + "c").FirstOrDefault()?.Value).ToArray();
             Check(types.Count(t => t == "Pass total") == 7 && types.Count(t => t == "Segment link") == 1

@@ -36,6 +36,8 @@ dotnet build .\BeamSchedulePlugin.csproj -c Release -o .\bin\RevitMappingReview
 ```
 
 The running ETABS session continues using its previously loaded assembly.
+After rebuilding, restart ETABS and load the rebuilt DLL to use the updated
+export logic; closing and reopening only the plugin window is not sufficient.
 
 ## Load in ETABS
 
@@ -51,6 +53,13 @@ The running ETABS session continues using its previously loaded assembly.
    The suggested filename includes the local date and time, beam scope and
    level, for example `261123_163512 ETABS beam schedule - All beams - Level 2.xlsx`.
    It can be changed before saving.
+
+All three export actions display a progress bar and the current processing
+stage after the output paths are chosen. The bar is indeterminate, not an
+estimated percentage. Settings and export/close controls are disabled until
+the operation finishes or reports an error. Workbook-only processing runs in
+the background; live ETABS API reads remain on the host UI thread and can
+temporarily pause the animation.
 
 The export requires existing concrete design results using Eurocode 2-2004.
 It does not run analysis or design or change model units. Results are converted
@@ -134,8 +143,10 @@ missing/duplicate required headers stop the export with an error so the selectio
 can be corrected or cleared.
 
 The **Revit mapping settings** tab exposes endpoint tolerance, angle, long-
-and short-span projection coverage, lateral and vertical offsets, and maximum
-end-extension. The other thresholds use the defaults in the table below.
+and short-span projection coverage, lateral and vertical offsets, maximum
+one-to-one end-extension, and maximum ETABS split-group overhang. The latter
+controls multiple connected ETABS segments matched to one Revit beam. The
+other thresholds use the defaults in the table below.
 **Reset to defaults** restores all editable mapping thresholds without changing
 the selected workbook or other export settings. Mapping settings apply when exporting Excel
 with a Revit workbook selected or when running **Map two workbooks and export
@@ -194,7 +205,7 @@ The following are the default settings; edited values replace the relevant limit
 | 3 | Offset review | At most 0.5 degrees, 850 mm lateral and 750 mm vertical; at least 85% overlap of the longer span. All eligible candidates compete together; no projected end-difference limit. |
 | 4 | Split found (offset) | Multiple connected ETABS segments to one Revit beam; at most 0.5 degrees, 850 mm lateral and 100 mm vertical; 90% per-segment containment, 85% combined Revit coverage, 50 mm outer overhang and internal projected/3D joins. |
 | 5 | End-extension review | Same angle and offsets as pass 3, but below 85% longer-span coverage and at least 85% shorter-span coverage. Each projected end difference must be at most 1,500 mm. Unresolved standard offsets still compete in the ranking. |
-| 6 | Split found (extended) | Pass 4 with up to 350 mm outer overhang; unchanged 50 mm internal joins and 85% combined Revit coverage. Only groups exceeding the earlier 50 mm outer allowance are added here. |
+| 6 | Split found (extended) | Pass 4 with up to the configured split-group outer overhang (350 mm by default); unchanged 50 mm internal joins and 85% combined Revit coverage. Only groups exceeding the earlier 50 mm outer allowance are added here. |
 | 7 | Chain-to-chain review | Unambiguous connected chains with at least two segments per side; 50 mm internal joins, 0.5 degrees, 850 mm lateral, 750 mm vertical, 85% longer-span overlap, and 1,500 mm projected outer-end differences at each end. Competing chain pairings are rejected. Only segment pairs with projected overlap **greater than 1 mm** emit links. |
 
 Split group coverage is the union of projected covered intervals divided by
@@ -234,7 +245,8 @@ Design, reinforcement and formula columns are neither moved nor changed.
   skipped-invalid-row records. Ambiguity records are pass-specific history;
   a line can subsequently be resolved by a later permitted check.
 
-The companion PowerPoint automatically applies the review style: a navy level
+The companion PowerPoint opens with a slide summarizing the current mapping
+settings and run alignment. It then applies the review style: a navy level
 header, a color-coded legend, and framed Revit and ETABS panels with match counts.
 Each level has one zoomable slide with same-scale vector plans. Green lines are assigned, gray lines are
 unmatched, and magenta markers identify unresolved same-level end-extension
@@ -273,7 +285,8 @@ Use the **Post-review BIMster** tab after editing and saving the engineering
 decisions in **Visual Review**. Select the reviewed ETABS workbook, then save
 separate processed-workbook and IFC outputs. The processor updates the mapping
 and effective-link sheets, adds linked Revit Marks to the beam summary, and
-creates the IFC workbook using the fixed BIMster schema. No IFC reference file
+creates the IFC workbook using the BIMster schema with an additional
+**Empty Input Reason** diagnostic column. No IFC reference file
 is needed; schema fields without corresponding data in the ETABS/Revit schedule
 are left blank. The general **Export schedule** button is disabled while this
 tab is selected; use **Process reviewed workbook and export IFC** instead.
@@ -289,10 +302,15 @@ the larger I/J top detail is used at both ends. The largest bottom-reinforcement
 area is repeated at all three bottom positions for each mark. Review the
 generated output before issuing it; this processing does not verify design
 adequacy or detailing.
+The same stirrup detail, selected by the largest provided shear area among each
+ETABS beam's I, middle and J zones, is written to IFC `StirrupsLeft`,
+`StirrupsMiddle` and `StirrupsRight`. For a Revit beam linked to multiple ETABS
+segments, the largest provided area across all linked segments is used.
 
 Recorded Revit beams without an active link are retained as yellow IFC rows
 with their ElementId, level and mark where available; their other fields remain
-blank for review. They do not participate in reinforcement continuity. A mark
+blank for review, and **Empty Input Reason** describes candidate, review, or
+no-assignment status. They do not participate in reinforcement continuity. A mark
 not recorded in the input is not invented, and a missing suffix does not make
 the surrounding marks consecutive. Within each level, IFC rows are ordered
 naturally by mark so that `1B2`, `1B2a` and `1B2b` precede `1B10`.

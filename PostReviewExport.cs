@@ -27,7 +27,7 @@ internal static class PostReviewExport
         "StirrupsTypeRight", "SideBar", "MaterialGrade", "Accreditation_PAS", "BeamCage",
         "PrefabricationReinforcementCage", "MechanicalConnectionType", "LeftConnectionDetail",
         "LeftConnectionType", "RightConnectionDetail", "RightConnectionType", "SpliceConnection",
-        "MemberSection", "SectionFabricationMethod", "IfcObjectType", "Type Comments", "        ", "Level"
+        "MemberSection", "SectionFabricationMethod", "IfcObjectType", "Type Comments", "        ", "Level", "Empty Input Reason"
     };
 
     private sealed record CellValue(int Column, string Value);
@@ -140,8 +140,12 @@ internal static class PostReviewExport
     private sealed record ActiveLink(string EtabsId, string EtabsLabel, string RevitId, string Mark,
         string Level, string ReviewId);
     private sealed record BeamBars(string? ITop, string? MiddleTop, string? JTop,
-        string? IBottom, string? MiddleBottom, string? JBottom, double? Width, double? Depth);
+        string? IBottom, string? MiddleBottom, string? JBottom,
+        string? IShear, string? MiddleShear, string? JShear,
+        double? IShearProvidedArea, double? MiddleShearProvidedArea, double? JShearProvidedArea,
+        double? Width, double? Depth);
     private sealed record SelectedBar(double Area, string Detail);
+    private sealed record SelectedStirrup(double ProvidedArea, string Detail);
 
     internal static PostReviewExportResult Process(string reviewedWorkbookPath,
         string processedWorkbookPath, string ifcOutputPath, bool allowOneToManyTest)
@@ -288,7 +292,7 @@ internal static class PostReviewExport
         var oriented = ReadOrientations(mappingByPair, mapping);
         var ifcRecords = BuildIfcRecords(actualLinks, beamBars, oriented);
         int connectedTopPairs = ApplyTopContinuity(ifcRecords);
-        var unmatchedRecords = BuildUnmatchedIfcRecords(mapping, mappingRows, actualLinks);
+        var unmatchedRecords = BuildUnmatchedIfcRecords(mapping, mappingRows, actualLinks, reviewPairs, visual);
         ifcRecords.AddRange(unmatchedRecords);
         ifcRecords = ifcRecords.OrderBy(row => LevelOrder(row["Level"]))
             .ThenBy(row => row["Level"], StringComparer.OrdinalIgnoreCase)
@@ -339,16 +343,33 @@ internal static class PostReviewExport
             "I top reinforcement proposal / input", "Middle top reinforcement proposal / input",
             "J top reinforcement proposal / input", "I bottom reinforcement proposal / input",
             "Middle bottom reinforcement proposal / input", "J bottom reinforcement proposal / input" });
+        string[] shearHeaders =
+        {
+            "I shear reinforcement proposal / input", "Middle shear reinforcement proposal / input",
+            "J shear reinforcement proposal / input", "I shear provided area (mm2/m)",
+            "Middle shear provided area (mm2/m)", "J shear provided area (mm2/m)"
+        };
+        int shearHeaderCount = shearHeaders.Count(sheet.Headers.ContainsKey);
+        if (shearHeaderCount != 0 && shearHeaderCount != shearHeaders.Length)
+            throw new InvalidDataException("Beam summary must contain all six shear proposal and provided-area columns.");
+        bool hasShearHeaders = shearHeaderCount == shearHeaders.Length;
         var result = new Dictionary<string, BeamBars>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in sheet.Rows.Skip(1))
         {
             string id = sheet.Get(row, "Unique ID");
             if (id.Length == 0) continue;
             double? width = Number(sheet.Get(row, "Width (mm)")), depth = Number(sheet.Get(row, "Height (mm)"));
+            string? iShear = hasShearHeaders ? sheet.Get(row, shearHeaders[0]) : null;
+            string? middleShear = hasShearHeaders ? sheet.Get(row, shearHeaders[1]) : null;
+            string? jShear = hasShearHeaders ? sheet.Get(row, shearHeaders[2]) : null;
+            double? iShearArea = hasShearHeaders ? Number(sheet.Get(row, shearHeaders[3])) : null;
+            double? middleShearArea = hasShearHeaders ? Number(sheet.Get(row, shearHeaders[4])) : null;
+            double? jShearArea = hasShearHeaders ? Number(sheet.Get(row, shearHeaders[5])) : null;
             if (!result.TryAdd(id, new(sheet.Get(row, "I top reinforcement proposal / input"),
                 sheet.Get(row, "Middle top reinforcement proposal / input"), sheet.Get(row, "J top reinforcement proposal / input"),
                 sheet.Get(row, "I bottom reinforcement proposal / input"), sheet.Get(row, "Middle bottom reinforcement proposal / input"),
-                sheet.Get(row, "J bottom reinforcement proposal / input"), width, depth)))
+                sheet.Get(row, "J bottom reinforcement proposal / input"), iShear, middleShear, jShear,
+                iShearArea, middleShearArea, jShearArea, width, depth)))
                 throw new InvalidDataException($"Beam summary has duplicate Unique ID '{id}'.");
         }
         return result;
@@ -448,6 +469,7 @@ internal static class PostReviewExport
         var marks = links.Where(link => link.Mark.Length > 0)
             .GroupBy(link => (link.Level, link.Mark), StringTupleComparer.Instance);
         var barResults = new Dictionary<(string Level, string Mark), Dictionary<string, SelectedBar?>>(StringTupleComparer.Instance);
+        var stirrupsByMark = new Dictionary<(string Level, string Mark), string>(StringTupleComparer.Instance);
         var dims = new Dictionary<(string Level, string Mark), (double? Width, double? Depth)>(StringTupleComparer.Instance);
         foreach (var markGroup in marks)
         {
@@ -455,6 +477,7 @@ internal static class PostReviewExport
             var middle = new List<SelectedBar>();
             var right = new List<SelectedBar>();
             var bottom = new List<SelectedBar>();
+            var stirrups = new List<SelectedStirrup>();
             var dimensions = new List<(double Width, double Depth)>();
             foreach (var link in markGroup.GroupBy(link => (link.EtabsId, link.RevitId), StringTupleComparer.Instance)
                 .Select(group => group.First()))
@@ -476,7 +499,12 @@ internal static class PostReviewExport
                 Add(bottom, ParseBar(beam.IBottom));
                 Add(bottom, ParseBar(beam.MiddleBottom));
                 Add(bottom, ParseBar(beam.JBottom));
+                AddStirrup(stirrups, SelectStirrup(beam.IShear, beam.IShearProvidedArea, link.EtabsId, "I"));
+                AddStirrup(stirrups, SelectStirrup(beam.MiddleShear, beam.MiddleShearProvidedArea, link.EtabsId, "middle"));
+                AddStirrup(stirrups, SelectStirrup(beam.JShear, beam.JShearProvidedArea, link.EtabsId, "J"));
             }
+            var selectedStirrups = LargestStirrup(stirrups)?.Detail ?? "";
+            stirrupsByMark[markGroup.Key] = selectedStirrups;
             barResults[markGroup.Key] = new Dictionary<string, SelectedBar?>(StringComparer.OrdinalIgnoreCase)
             {
                 ["TopLeft"] = Largest(left), ["TopMiddle"] = Largest(middle), ["TopRight"] = Largest(right),
@@ -511,12 +539,30 @@ internal static class PostReviewExport
             row["BottomLeft"] = bottomDetail;
             row["BottomMiddle"] = bottomDetail;
             row["BottomRight"] = bottomDetail;
+            string stirrupDetail = stirrupsByMark.GetValueOrDefault(markKey, "");
+            row["StirrupsLeft"] = stirrupDetail;
+            row["StirrupsMiddle"] = stirrupDetail;
+            row["StirrupsRight"] = stirrupDetail;
             result.Add(row);
         }
         return result;
 
         static void Add(List<SelectedBar> list, SelectedBar? item) { if (item != null) list.Add(item); }
+        static void AddStirrup(List<SelectedStirrup> list, SelectedStirrup? item) { if (item != null) list.Add(item); }
     }
+
+    private static SelectedStirrup? SelectStirrup(string? detail, double? providedArea, string beamId, string zone)
+    {
+        bool hasDetail = !string.IsNullOrWhiteSpace(detail);
+        if (!hasDetail && providedArea is null) return null;
+        if (!hasDetail || providedArea is null || providedArea.Value <= 0)
+            throw new InvalidDataException($"Beam summary has incomplete {zone} shear reinforcement data for ETABS Unique ID '{beamId}'.");
+        return new(providedArea.Value, detail!.Trim());
+    }
+
+    private static SelectedStirrup? LargestStirrup(IEnumerable<SelectedStirrup> values) =>
+        values.Aggregate<SelectedStirrup, SelectedStirrup?>(null,
+            (current, value) => current == null || value.ProvidedArea > current.ProvidedArea ? value : current);
 
     private static int LevelOrder(string level) => level.ToUpperInvariant() switch
     {
@@ -525,10 +571,18 @@ internal static class PostReviewExport
     };
 
     private static List<Dictionary<string, string>> BuildUnmatchedIfcRecords(SheetTable mapping,
-        IReadOnlyList<SheetRow> rows, IReadOnlyList<ActiveLink> links)
+        IReadOnlyList<SheetRow> rows, IReadOnlyList<ActiveLink> links,
+        IReadOnlyList<ReviewedPair> reviewPairs, SheetTable visual)
     {
         var activeIds = links.Select(link => link.RevitId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var unmatched = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        var reasons = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        void AddReason(string id, string reason)
+        {
+            if (reason.Length == 0) return;
+            if (!reasons.TryGetValue(id, out var values)) reasons[id] = values = new();
+            if (!values.Contains(reason, StringComparer.OrdinalIgnoreCase)) values.Add(reason);
+        }
         foreach (var row in rows)
         {
             string kind = mapping.Get(row, "Record type");
@@ -545,11 +599,30 @@ internal static class PostReviewExport
                     ["Id"] = id, ["BEAM MARK"] = mark, ["Reference Level"] = level, ["Level"] = level
                 };
                 unmatched.Add(id, record);
-                continue;
             }
-            Merge("BEAM MARK", mark);
-            Merge("Reference Level", level);
-            record["Level"] = record["Reference Level"];
+            else
+            {
+                Merge("BEAM MARK", mark);
+                Merge("Reference Level", level);
+                record["Level"] = record["Reference Level"];
+            }
+
+            if (kind.Equals("Ambiguous candidate", StringComparison.OrdinalIgnoreCase))
+            {
+                string candidate = mapping.Get(row, "ETABS label").Trim();
+                string status = mapping.Get(row, "Status / reason").Trim();
+                string detail = status.Length == 0 || status.Equals("Candidate", StringComparison.OrdinalIgnoreCase)
+                    || status.Equals("Review", StringComparison.OrdinalIgnoreCase)
+                    ? "candidate requires review" : status;
+                AddReason(id, candidate.Length == 0 ? detail : $"{candidate}: {detail}");
+            }
+            else if (kind.Equals("Segment link", StringComparison.OrdinalIgnoreCase))
+            {
+                string candidate = mapping.Get(row, "ETABS label").Trim();
+                AddReason(id, candidate.Length == 0
+                    ? "A mapping link exists but is not active."
+                    : $"ETABS beam {candidate} has a mapping link that is not active.");
+            }
 
             void Merge(string field, string value)
             {
@@ -558,6 +631,30 @@ internal static class PostReviewExport
                     throw new InvalidDataException($"Revit ElementId '{id}' has inconsistent {field} values in Revit mapping.");
                 record[field] = value;
             }
+        }
+
+        foreach (var pair in reviewPairs)
+        {
+            if (!unmatched.ContainsKey(pair.RevitId)) continue;
+            string reason = pair.Check.Length > 0 && !pair.Check.Equals("Current", StringComparison.OrdinalIgnoreCase)
+                ? $"Visual review {pair.ReviewId} is stale."
+                : pair.Decision.Equals("Reject", StringComparison.OrdinalIgnoreCase)
+                    || pair.Decision.Equals("Defer", StringComparison.OrdinalIgnoreCase)
+                    ? $"Visual review decision: {pair.Decision} ({pair.ReviewId})."
+                    : pair.Decision.Equals("Accept", StringComparison.OrdinalIgnoreCase)
+                        ? $"Visual Accept was not activated; check the conflict reason in Effective Links ({pair.ReviewId})."
+                        : $"Awaiting visual review ({pair.ReviewId}).";
+            AddReason(pair.RevitId, reason);
+            string detail = visual.Get(pair.ReviewRow, "Reason not auto-assigned").Trim();
+            if (detail.Length > 0) AddReason(pair.RevitId, $"{pair.EtabsLabel}: {detail}");
+        }
+
+        foreach (var record in unmatched.Values)
+        {
+            var details = reasons.GetValueOrDefault(record["Id"]);
+            record["Empty Input Reason"] = details is { Count: > 0 }
+                ? string.Join("; ", details)
+                : "No accepted ETABS assignment; no candidate or visual-review reason was recorded.";
         }
         return unmatched.Values.ToList();
     }

@@ -19,6 +19,12 @@ internal sealed class BeamScheduleForm : Form
     private readonly TextBox revitWorkbook;
     private readonly TextBox reviewedWorkbook;
     private readonly CheckBox allowOneToManyTest;
+    private readonly TabControl tabs;
+    private readonly FlowLayoutPanel buttons;
+    private readonly TableLayoutPanel progressPanel;
+    private readonly ProgressBar exportProgress;
+    private readonly Label exportStatus;
+    private bool isExporting;
     private readonly Dictionary<string, (TextBox Input, string DefaultText)> mappingSettings = new();
 
     public BeamScheduleForm(cSapModel model)
@@ -35,10 +41,11 @@ internal sealed class BeamScheduleForm : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(12),
             ColumnCount = 1,
-            RowCount = 3
+            RowCount = 4
         };
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(layout);
 
@@ -53,7 +60,7 @@ internal sealed class BeamScheduleForm : Form
         };
         layout.Controls.Add(notice, 0, 0);
 
-        var tabs = new TabControl { Dock = DockStyle.Fill };
+        tabs = new TabControl { Dock = DockStyle.Fill };
         layout.Controls.Add(tabs, 0, 1);
 
         var scopePage = CreatePage("Scope and zones", tabs);
@@ -128,7 +135,8 @@ internal sealed class BeamScheduleForm : Form
         var mappingSection = CreateSection("Mapping thresholds");
         mappingPage.Controls.Add(mappingSection);
         AddNote(mappingSection, "Optional Revit mapping adds a decision workbook and companion PowerPoint. "
-            + "Mapping uses the full model; a selected story limits only the review view. Coverage values are fractions (0 to 1).");
+            + "Mapping uses the full model; a selected story limits only the review view. Coverage values are fractions (0 to 1). "
+            + "One-to-one end-extension also limits chain-pair outer ends; split-group overhang applies to multiple ETABS segments matched to one Revit beam.");
         var defaults = RevitMappingOptions.Default;
         void MappingField(string name, string label, double value)
         {
@@ -141,7 +149,8 @@ internal sealed class BeamScheduleForm : Form
         MappingField(nameof(defaults.MinShortCoverage), "Minimum short-span projection coverage", defaults.MinShortCoverage);
         MappingField(nameof(defaults.ReviewLateral), "Maximum lateral offset (mm)", defaults.ReviewLateral);
         MappingField(nameof(defaults.ReviewVertical), "Maximum vertical offset (mm)", defaults.ReviewVertical);
-        MappingField(nameof(defaults.EndLimit), "Maximum end-extension (mm)", defaults.EndLimit);
+        MappingField(nameof(defaults.EndLimit), "Maximum one-to-one / chain-end extension (mm)", defaults.EndLimit);
+        MappingField(nameof(defaults.SplitOverhang), "Maximum ETABS split-group overhang (mm)", defaults.SplitOverhang);
         var resetMapping = new Button { Text = "Reset to defaults", AutoSize = true };
         resetMapping.Click += (_, _) =>
         {
@@ -192,7 +201,26 @@ internal sealed class BeamScheduleForm : Form
             + "Station-level results are available in CSV.");
         AddNote(reviewSection, "Torsion is excluded from proposals and ratios and must be designed separately.");
 
-        var buttons = new FlowLayoutPanel
+        progressPanel = new TableLayoutPanel
+        {
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            Visible = false
+        };
+        exportStatus = new Label { AutoSize = true, Dock = DockStyle.Fill };
+        exportProgress = new ProgressBar
+        {
+            Dock = DockStyle.Fill,
+            Style = ProgressBarStyle.Marquee,
+            MarqueeAnimationSpeed = 0,
+            AccessibleName = "Export progress"
+        };
+        progressPanel.Controls.Add(exportStatus);
+        progressPanel.Controls.Add(exportProgress);
+        layout.Controls.Add(progressPanel, 0, 2);
+
+        buttons = new FlowLayoutPanel
         {
             AutoSize = true,
             Dock = DockStyle.Fill,
@@ -207,11 +235,15 @@ internal sealed class BeamScheduleForm : Form
         generate.Click += Generate_Click;
         buttons.Controls.Add(close);
         buttons.Controls.Add(generate);
-        layout.Controls.Add(buttons, 0, 2);
+        layout.Controls.Add(buttons, 0, 3);
         CancelButton = close;
+        FormClosing += (_, e) =>
+        {
+            if (isExporting) e.Cancel = true;
+        };
     }
 
-    private void Generate_Click(object? sender, EventArgs e)
+    private async void Generate_Click(object? sender, EventArgs e)
     {
         var groupNames = new List<string>();
         if (scope.SelectedIndex == 2)
@@ -246,13 +278,11 @@ internal sealed class BeamScheduleForm : Form
 
         try
         {
-            UseWaitCursor = true;
             bool isWorkbook = Path.GetExtension(dialog.FileName).Equals(".xlsx", StringComparison.OrdinalIgnoreCase);
             if (!string.IsNullOrWhiteSpace(reviewedWorkbook.Text)
                 && string.Equals(Path.GetFullPath(reviewedWorkbook.Text.Trim()), Path.GetFullPath(dialog.FileName),
                     StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The export cannot overwrite the reviewed ETABS workbook selected in Post-review BIMster.");
-            RevitScheduleData? revit = null;
             RevitMappingOptions? mappingOptions = null;
             string revitPath = revitWorkbook.Text.Trim();
             if (isWorkbook && revitPath.Length > 0)
@@ -262,26 +292,49 @@ internal sealed class BeamScheduleForm : Form
                     throw new InvalidOperationException("Choose a Revit .xlsx workbook, or clear the Revit selection.");
                 if (string.Equals(Path.GetFullPath(revitPath), Path.GetFullPath(dialog.FileName), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("The export cannot overwrite the source Revit workbook. Choose a different output file.");
-                try { revit = RevitScheduleReader.Read(revitPath); }
-                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Xml.XmlException
-                    or ArgumentException or NotSupportedException)
-                {
-                    throw new InvalidOperationException("Could not read the Revit beam schedule. Correct or clear the selection.\n" + ex.Message, ex);
-                }
             }
             ZoneFractions? fractions = isWorkbook
                 ? ZoneFractions.Create(ParseFraction(zoneI.Text), ParseFraction(zoneMiddle.Text), ParseFraction(zoneJ.Text))
                 : null;
             ReinforcementOptions? options = isWorkbook ? ReadReinforcementOptions() : null;
-            var report = BeamDemandExport.Read(model, selection, groupNames, selectedStory);
-            var summary = fractions == null ? null : BeamScheduleSummary.Create(model, report, fractions, options);
-            if (summary != null && revit != null)
-                summary = BeamScheduleSummary.WithRevitMapping(summary, revit, mappingOptions, BeamDemandExport.ReadMappingGeometry(model));
-            string? deck = null;
-            if (summary?.Mapping != null)
-                deck = MappingReviewExport.Write(dialog.FileName, report, summary, overwriteWorkbook: true,
-                    levelFilter: selectedStory == null ? null : DisplayLevelFilter(summary.Mapping, selectedStory));
-            else DemandScheduleWriter.Write(dialog.FileName, report, summary);
+            var (report, summary, deck) = await RunExportAsync("Reading ETABS design results...", async () =>
+            {
+                var report = BeamDemandExport.Read(model, selection, groupNames, selectedStory);
+                ReportExportStage("Creating reinforcement proposals...");
+                var summary = fractions == null ? null : BeamScheduleSummary.Create(model, report, fractions, options);
+                RevitScheduleData? geometry = null;
+                if (summary != null && mappingOptions != null)
+                {
+                    ReportExportStage("Reading full-model ETABS mapping geometry...");
+                    geometry = BeamDemandExport.ReadMappingGeometry(model);
+                }
+                ReportExportStage(mappingOptions == null ? "Writing schedule..." : "Reading Revit workbook and matching beams...");
+                if (mappingOptions != null && summary != null)
+                {
+                    var sourceSummary = summary;
+                    summary = await Task.Run(() =>
+                    {
+                        RevitScheduleData revit;
+                        try { revit = RevitScheduleReader.Read(revitPath); }
+                        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Xml.XmlException
+                            or ArgumentException or NotSupportedException)
+                        {
+                            throw new InvalidOperationException("Could not read the Revit beam schedule. Correct or clear the selection.\n" + ex.Message, ex);
+                        }
+                        return BeamScheduleSummary.WithRevitMapping(sourceSummary, revit, mappingOptions, geometry);
+                    });
+                }
+                ReportExportStage(summary?.Mapping == null ? "Writing schedule..." : "Writing workbook and PowerPoint review...");
+                string? deck = await Task.Run(() =>
+                {
+                    if (summary?.Mapping != null)
+                        return MappingReviewExport.Write(dialog.FileName, report, summary, overwriteWorkbook: true,
+                            levelFilter: selectedStory == null ? null : DisplayLevelFilter(summary.Mapping, selectedStory));
+                    DemandScheduleWriter.Write(dialog.FileName, report, summary);
+                    return (string?)null;
+                });
+                return (report, summary, deck);
+            });
             MessageBox.Show(this, $"Exported {report.BeamCount} beams and {report.StationCount} design stations."
                 + (summary?.Mapping is { } mapping ? $"\nRevit: {mapping.Alignment}; {mapping.Pairs.Count} pairs; "
                     + $"{mapping.Links.Count} assigned segment links across seven passes."
@@ -296,10 +349,38 @@ internal sealed class BeamScheduleForm : Form
             MessageBox.Show(this, $"Could not export the schedule:\n{ex.Message}",
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    internal async Task<T> RunExportAsync<T>(string stage, Func<Task<T>> operation)
+    {
+        if (isExporting) throw new InvalidOperationException("An export is already in progress.");
+        isExporting = true;
+        try
+        {
+            tabs.Enabled = false;
+            buttons.Enabled = false;
+            UseWaitCursor = true;
+            progressPanel.Visible = true;
+            exportProgress.MarqueeAnimationSpeed = 30;
+            ReportExportStage(stage);
+            await Task.Yield();
+            return await operation();
+        }
         finally
         {
+            exportProgress.MarqueeAnimationSpeed = 0;
+            progressPanel.Visible = false;
             UseWaitCursor = false;
+            tabs.Enabled = true;
+            buttons.Enabled = true;
+            isExporting = false;
         }
+    }
+
+    private void ReportExportStage(string stage)
+    {
+        exportStatus.Text = stage;
+        progressPanel.Update();
     }
 
     private static string DisplayLevelFilter(RevitMappingResult mapping, string story)
@@ -326,7 +407,7 @@ internal sealed class BeamScheduleForm : Form
         return true;
     }
 
-    private void ExportWorkbookReview(object? sender, EventArgs e)
+    private async void ExportWorkbookReview(object? sender, EventArgs e)
     {
         if (string.IsNullOrWhiteSpace(revitWorkbook.Text) && !BrowseRevitWorkbook()) return;
         using var source = new OpenFileDialog { Title = "Choose full-model ETABS Beam summary workbook", Filter = "Excel (*.xlsx)|*.xlsx" };
@@ -336,10 +417,17 @@ internal sealed class BeamScheduleForm : Form
         if (output.ShowDialog(this) != DialogResult.OK) return;
         try
         {
-            UseWaitCursor = true;
-            var mapping = MappingReviewExport.MapWorkbooks(source.FileName, revitWorkbook.Text.Trim(), ReadMappingOptions());
-            string deck = MappingReviewExport.Write(output.FileName, new DemandReport(Array.Empty<object?[]>(), 0, 0),
-                new SummaryTable(Array.Empty<object?[]>(), mapping));
+            string revitPath = revitWorkbook.Text.Trim();
+            var options = ReadMappingOptions();
+            var (mapping, deck) = await RunExportAsync("Reading workbooks and matching beams...", async () =>
+            {
+                var mapping = await Task.Run(() => MappingReviewExport.MapWorkbooks(source.FileName, revitPath, options));
+                ReportExportStage("Writing mapping workbook and PowerPoint review...");
+                string deck = await Task.Run(() => MappingReviewExport.Write(output.FileName,
+                    new DemandReport(Array.Empty<object?[]>(), 0, 0),
+                    new SummaryTable(Array.Empty<object?[]>(), mapping)));
+                return (mapping, deck);
+            });
             MessageBox.Show(this, $"{mapping.Alignment}; {mapping.Links.Count} assigned links."
                 + $"\n{mapping.SkippedEtabs.Count + mapping.Revit.Skipped.Count} rows skipped."
                 + $"\nReview deck: {deck}\nSee 'Revit mapping' for the run audit.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -348,7 +436,6 @@ internal sealed class BeamScheduleForm : Form
         {
             MessageBox.Show(this, $"Could not export mapping review:\n{ex.Message}", Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
-        finally { UseWaitCursor = false; }
     }
 
     private bool BrowseWorkbook(TextBox target, string title)
@@ -365,7 +452,7 @@ internal sealed class BeamScheduleForm : Form
         return true;
     }
 
-    private void ProcessReviewedWorkbook(object? sender, EventArgs e)
+    private async void ProcessReviewedWorkbook(object? sender, EventArgs e)
     {
         if (string.IsNullOrWhiteSpace(reviewedWorkbook.Text))
         {
@@ -398,25 +485,23 @@ internal sealed class BeamScheduleForm : Form
 
         try
         {
-            UseWaitCursor = true;
-            var result = PostReviewExport.Process(reviewedWorkbook.Text.Trim(),
-                summaryDialog.FileName, ifcDialog.FileName, allowOneToManyTest.Checked);
+            string sourcePath = reviewedWorkbook.Text.Trim();
+            bool testMode = allowOneToManyTest.Checked;
+            var result = await RunExportAsync("Processing reviewed workbook and writing BIMster IFC...", () =>
+                Task.Run(() => PostReviewExport.Process(sourcePath,
+                    summaryDialog.FileName, ifcDialog.FileName, testMode)));
             MessageBox.Show(this, $"Processed {result.ActiveLinks} active links and {result.IfcRows} IFC rows."
                 + $"\nAccepted visual links: {result.AcceptedLinks}; conflicts left inactive: {result.SkippedConflicts}."
                 + $"\nSummary rows with Revit Marks: {result.SummaryRowsWithMarks}; connected top-end pairs: {result.ConnectedTopPairs}."
                 + $"\nUnmatched Revit beams highlighted with blank details: {result.UnmatchedIfcRows}."
                 + $"\nProcessed workbook: {summaryDialog.FileName}\nIFC table: {ifcDialog.FileName}"
-                + (allowOneToManyTest.Checked ? "\nTEST MODE: one-to-many accepted links were activated." : ""),
+                + (testMode ? "\nTEST MODE: one-to-many accepted links were activated." : ""),
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
             MessageBox.Show(this, $"Could not process the reviewed workbook:\n{ex.Message}",
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-        finally
-        {
-            UseWaitCursor = false;
         }
     }
 
@@ -438,7 +523,8 @@ internal sealed class BeamScheduleForm : Form
             MinShortCoverage = Value(nameof(RevitMappingOptions.MinShortCoverage)),
             ReviewLateral = Value(nameof(RevitMappingOptions.ReviewLateral)),
             ReviewVertical = Value(nameof(RevitMappingOptions.ReviewVertical)),
-            EndLimit = Value(nameof(RevitMappingOptions.EndLimit))
+            EndLimit = Value(nameof(RevitMappingOptions.EndLimit)),
+            SplitOverhang = Value(nameof(RevitMappingOptions.SplitOverhang))
         };
         options.Validate();
         return options;

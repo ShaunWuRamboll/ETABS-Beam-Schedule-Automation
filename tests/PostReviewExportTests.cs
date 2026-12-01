@@ -53,6 +53,11 @@ internal static class PostReviewExportTests
         var segmentB = ifc.Single(row => row["BEAM MARK"] == "1B1b" && row["Id"] == "R2");
         Check(segmentA["TopRight"] == "10H16" && segmentB["TopLeft"] == "10H16",
             "Connected top ends must use the larger reinforcement area.");
+        Check(segmentA.GetValueOrDefault("Empty Input Reason", "") == "",
+            "Mapped IFC rows must not carry an empty-input reason.");
+        Check(new[] { "StirrupsLeft", "StirrupsMiddle", "StirrupsRight" }
+                .All(field => segmentA[field] == "H10-200 (Link)"),
+            "All three IFC stirrup fields must use the ETABS shear detail with the largest provided area.");
         var firstBeam = ifc.Single(row => row["BEAM MARK"] == "1B10" && row["Id"] == "R6");
         var firstSegment = ifc.Single(row => row["BEAM MARK"] == "1B10a" && row["Id"] == "R7");
         Check(firstBeam["TopRight"] == "8H32" && firstSegment["TopLeft"] == "8H32",
@@ -61,8 +66,14 @@ internal static class PostReviewExportTests
         Check(unmatched["BEAM MARK"] == "1B10b" && unmatched["Reference Level"] == "1st Storey"
             && new[] { "TopLeft", "TopMiddle", "TopRight", "BottomLeft", "BottomMiddle", "BottomRight", "Width", "Depth" }
                 .All(field => unmatched.GetValueOrDefault(field, "") == "")
+            && new[] { "StirrupsLeft", "StirrupsMiddle", "StirrupsRight" }
+                .All(field => unmatched.GetValueOrDefault(field, "") == "")
+            && unmatched["Empty Input Reason"].Contains("B8: Not mutually nearest")
             && firstSegment["TopRight"] == "9H32",
-            "An unmatched recorded beam must have empty details and must not participate in top continuity.");
+            "An unmatched recorded beam must explain its empty details and must not participate in top continuity.");
+        Check(ifc.Single(row => row["BEAM MARK"] == "1B2")["Empty Input Reason"]
+                == "No accepted ETABS assignment; no candidate or visual-review reason was recorded.",
+            "An unmatched Revit beam without candidates must explain why its IFC inputs are empty.");
         using (var file = File.OpenRead(testIfc))
         using (var zip = new ZipArchive(file, ZipArchiveMode.Read))
         using (var stream = zip.GetEntry("xl/worksheets/sheet1.xml")!.Open())
@@ -70,7 +81,7 @@ internal static class PostReviewExportTests
             var sheet = XDocument.Load(stream);
             var placeholder = sheet.Descendants(X + "row").Single(row =>
                 row.Elements(X + "c").Any(cell => string.Concat(cell.Descendants(X + "t").Select(text => text.Value)) == "R8"));
-            Check(placeholder.Elements(X + "c").Count() == 39
+            Check(placeholder.Elements(X + "c").Count() == 40
                 && placeholder.Elements(X + "c").All(cell => (string?)cell.Attribute("s") == "1"),
                 "Unmatched IFC rows must be highlighted across the fixed schema.");
         }
@@ -92,7 +103,7 @@ internal static class PostReviewExportTests
             "StirrupsTypeRight", "SideBar", "MaterialGrade", "Accreditation_PAS", "BeamCage",
             "PrefabricationReinforcementCage", "MechanicalConnectionType", "LeftConnectionDetail",
             "LeftConnectionType", "RightConnectionDetail", "RightConnectionType", "SpliceConnection",
-            "MemberSection", "SectionFabricationMethod", "IfcObjectType", "Type Comments", "        ", "Level"
+            "MemberSection", "SectionFabricationMethod", "IfcObjectType", "Type Comments", "        ", "Level", "Empty Input Reason"
         }), "Generated IFC workbook does not have the shared BIMster schema.");
     }
 
@@ -105,18 +116,21 @@ internal static class PostReviewExportTests
             "J top reinforcement proposal / input", "I bottom reinforcement proposal / input",
             "Middle bottom reinforcement proposal / input", "J bottom reinforcement proposal / input",
             "Revit mapping status", "Linked Revit references", "Mapping group ID", "Mapping review flag",
-            "Linked Revit Marks", "Mapping pass", "Max endpoint error (mm)"
+            "Linked Revit Marks", "Mapping pass", "Max endpoint error (mm)",
+            "I shear reinforcement proposal / input", "Middle shear reinforcement proposal / input",
+            "J shear reinforcement proposal / input", "I shear provided area (mm2/m)",
+            "Middle shear provided area (mm2/m)", "J shear provided area (mm2/m)"
         };
         object?[][] summaryRows =
         {
-            new object?[] { "B1", "E1", "Story1", 600d, 700d, "6H20", "2H16", "4H16", "4H16", "8H16", "2H16", null, null, null, null, null, null, null },
-            new object?[] { "B2", "E2", "Story1", 600d, 700d, "8H16", "4H16", "6H20", "6H20", "3H16", "2H16", null, null, null, null, null, null, null },
-            new object?[] { "B3", "E3", "Story1", 600d, 700d, "2H16", "3H16", "10H16", "2H16", "2H16", "2H16", null, null, null, null, null, null, null },
-            new object?[] { "B4", "E4", "Story1", 600d, 700d, "2H16", "2H16", "3H16", "4H16", "2H16", "2H16", null, null, null, null, null, null, null },
-            new object?[] { "B5", "E5", "Story3", 600d, 700d, "8H20", "2H16", "6H20", "10H20", "8H20", "8H20", null, null, null, null, null, null, null },
-            new object?[] { "B6", "E6", "Story1", 600d, 700d, "4H20", "2H16", "2H16", "4H20", "2H16", "2H16", null, null, null, null, null, null, null },
-            new object?[] { "B7", "E7", "Story1", 600d, 700d, "4H16", "2H16", "4H16", "4H16", "2H16", "2H16", null, null, null, null, null, null, null },
-            new object?[] { "B8", "E8", "Story1", 600d, 700d, "8H32", "2H16", "9H32", "4H16", "2H16", "2H16", null, null, null, null, null, null, null }
+            new object?[] { "B1", "E1", "Story1", 600d, 700d, "6H20", "2H16", "4H16", "4H16", "8H16", "2H16", null, null, null, null, null, null, null, "H10-300 (Link)", "H10-250 (Link)", "H10-200 (Link)", 523.598775598298, 628.318530717958, 785.398163397448 },
+            new object?[] { "B2", "E2", "Story1", 600d, 700d, "8H16", "4H16", "6H20", "6H20", "3H16", "2H16", null, null, null, null, null, null, null, "H10-300 (Link)", "H10-300 (Link)", "H10-300 (Link)", 523.598775598298, 523.598775598298, 523.598775598298 },
+            new object?[] { "B3", "E3", "Story1", 600d, 700d, "2H16", "3H16", "10H16", "2H16", "2H16", "2H16", null, null, null, null, null, null, null, "H10-250 (Link)", "H10-150 (Link)", "H10-200 (Link)", 628.318530717958, 1047.1975511966, 785.398163397448 },
+            new object?[] { "B4", "E4", "Story1", 600d, 700d, "2H16", "2H16", "3H16", "4H16", "2H16", "2H16", null, null, null, null, null, null, null, "H10-300 (Link)", "H10-250 (Link)", "H10-200 (Link)", 523.598775598298, 628.318530717958, 785.398163397448 },
+            new object?[] { "B5", "E5", "Story3", 600d, 700d, "8H20", "2H16", "6H20", "10H20", "8H20", "8H20", null, null, null, null, null, null, null, "H10-150 (Link)", "H10-300 (Link)", "H10-250 (Link)", 1047.1975511966, 523.598775598298, 628.318530717958 },
+            new object?[] { "B6", "E6", "Story1", 600d, 700d, "4H20", "2H16", "2H16", "4H20", "2H16", "2H16", null, null, null, null, null, null, null, "H10-300 (Link)", "H10-300 (Link)", "H10-300 (Link)", 523.598775598298, 523.598775598298, 523.598775598298 },
+            new object?[] { "B7", "E7", "Story1", 600d, 700d, "4H16", "2H16", "4H16", "4H16", "2H16", "2H16", null, null, null, null, null, null, null, "H10-250 (Link)", "H10-200 (Link)", "H10-150 (Link)", 628.318530717958, 785.398163397448, 1047.1975511966 },
+            new object?[] { "B8", "E8", "Story1", 600d, 700d, "8H32", "2H16", "9H32", "4H16", "2H16", "2H16", null, null, null, null, null, null, null, "H10-300 (Link)", "H10-250 (Link)", "H10-200 (Link)", 523.598775598298, 628.318530717958, 785.398163397448 }
         };
         string[] mappingHeaders =
         {
@@ -135,7 +149,7 @@ internal static class PostReviewExportTests
             new object?[] { "Segment link", "E7", "B7", "Element ID R6", 7d, "Matched", "Endpoint", "M7", "", "1B10", "No", "Story1", "1st Storey", "R6" },
             new object?[] { "Segment link", "E8", "B8", "Element ID R7", 8d, "Matched", "Endpoint", "M8", "", "1B10a", "No", "Story1", "1st Storey", "R7" },
             new object?[] { "Unmatched Revit", null, null, "Element ID R8", 9d, "No accepted assignment", null, null, null, "1B10b", null, null, "1st Storey", "R8" },
-            new object?[] { "Ambiguous candidate", "E8", "B8", "Element ID R8", 9d, "Candidate", "Review", null, "REVIEW", "1B10b", null, "Story1", "1st Storey", "R8" },
+            new object?[] { "Ambiguous candidate", "E8", "B8", "Element ID R8", 9d, "Not mutually nearest among unresolved offset and eligible candidates.", "Review", null, "REVIEW", "1B10b", null, "Story1", "1st Storey", "R8" },
             new object?[] { "Unmatched Revit", null, null, "Element ID R7", 8d, "No accepted assignment", null, null, null, "1B10a", null, null, "1st Storey", "R7" },
             new object?[] { "Unmatched Revit", null, null, "Element ID R9", 10d, "No accepted assignment", null, null, null, "1B2", null, null, "1st Storey", "R9" },
             new object?[] { "Unmatched Revit", null, null, "Element ID R10", 11d, "No accepted assignment", null, null, null, "1B2a", null, null, "1st Storey", "R10" },

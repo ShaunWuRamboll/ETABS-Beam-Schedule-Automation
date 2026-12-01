@@ -48,10 +48,10 @@ internal static class RevitMappingSheet
         Setting("Review split vertical offset (mm)", options.SplitVertical);
         Setting("Offset / chain vertical offset (mm)", options.ReviewVertical);
         Setting("Mutual-nearest runner-up margin in both directions (mm)", options.RunnerUpMargin);
-        Setting("End-extension / chain outer-end limit (mm)", options.EndLimit);
+        Setting("One-to-one / chain outer-end limit (mm)", options.EndLimit);
         Setting("Minimum standard offset longer-span coverage", options.MinLongCoverage);
         Setting("Minimum end-extension shorter-span coverage", options.MinShortCoverage);
-        Setting("Extended split maximum outer overhang (mm)", options.SplitOverhang);
+        Setting("Maximum ETABS split-group overhang (mm)", options.SplitOverhang);
         Setting("Chain segment link overlap must exceed (mm)", options.ChainLinkOverlap);
         void Warning(string text) => rows.Add(new object?[] { "Review warning", null, null, text });
         Warning("Geometric matching does not verify beam design, structural identity, reinforcement, or model freshness.");

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Xml.Linq;
 
@@ -36,14 +37,15 @@ internal static class MappingReviewDeck
                 new XAttribute("Id", $"rId{i + 1}"), new XAttribute("Type", R.NamespaceName + "/" + rel.Type), new XAttribute("Target", rel.Target)))));
 
         Relationships("_rels/.rels", ("officeDocument", "ppt/presentation.xml"));
+        int slideCount = review.Levels.Count + 1;
         Part("ppt/presentation.xml", "presentation.main", new XElement(P + "presentation",
             new XElement(P + "sldMasterIdLst", new XElement(P + "sldMasterId", new XAttribute("id", "2147483648"), Rid(1))),
-            review.Levels.Count == 0 ? null : new XElement(P + "sldIdLst", review.Levels.Select((_, i) =>
+            new XElement(P + "sldIdLst", Enumerable.Range(0, slideCount).Select(i =>
                 new XElement(P + "sldId", new XAttribute("id", i + 256), Rid(i + 2)))),
             new XElement(P + "sldSz", new XAttribute("cx", Emu(Width)), new XAttribute("cy", Emu(Height))),
             new XElement(P + "notesSz", new XAttribute("cx", "6858000"), new XAttribute("cy", "9144000"))));
         Relationships("ppt/_rels/presentation.xml.rels", new[] { ("slideMaster", "slideMasters/slideMaster1.xml") }
-            .Concat(review.Levels.Select((_, i) => ("slide", $"slides/slide{i + 1}.xml"))).ToArray());
+            .Concat(Enumerable.Range(1, slideCount).Select(i => ("slide", $"slides/slide{i}.xml"))).ToArray());
         Part("ppt/slideMasters/slideMaster1.xml", "slideMaster", new XElement(P + "sldMaster",
             new XElement(P + "cSld", ShapeTree()), ColorMap(),
             new XElement(P + "sldLayoutIdLst", new XElement(P + "sldLayoutId", new XAttribute("id", "2147483649"), Rid(1))),
@@ -54,15 +56,90 @@ internal static class MappingReviewDeck
             new XElement(P + "cSld", ShapeTree()), MapOverride()));
         Relationships("ppt/slideLayouts/_rels/slideLayout1.xml.rels", ("slideMaster", "../slideMasters/slideMaster1.xml"));
         Part("ppt/theme/theme1.xml", "theme", Theme());
+        Part("ppt/slides/slide1.xml", "slide", SettingsSlide(review));
+        Relationships("ppt/slides/_rels/slide1.xml.rels", ("slideLayout", "../slideLayouts/slideLayout1.xml"));
         for (int i = 0; i < review.Levels.Count; i++)
         {
-            Part($"ppt/slides/slide{i + 1}.xml", "slide", Slide(review, i));
-            Relationships($"ppt/slides/_rels/slide{i + 1}.xml.rels", ("slideLayout", "../slideLayouts/slideLayout1.xml"));
+            int slideNumber = i + 2;
+            Part($"ppt/slides/slide{slideNumber}.xml", "slide", Slide(review, i));
+            Relationships($"ppt/slides/_rels/slide{slideNumber}.xml.rels", ("slideLayout", "../slideLayouts/slideLayout1.xml"));
         }
         WritePart("[Content_Types].xml", new XElement(Types + "Types",
             new XElement(Types + "Default", new XAttribute("Extension", "rels"),
                 new XAttribute("ContentType", "application/vnd.openxmlformats-package.relationships+xml")),
             new XElement(Types + "Default", new XAttribute("Extension", "xml"), new XAttribute("ContentType", "application/xml")), overrides));
+    }
+
+    private static XElement SettingsSlide(MappingReview review)
+    {
+        var mapping = review.Mapping;
+        var options = mapping.Options;
+        var shapes = ShapeTree();
+        int id = 1;
+        void Text(double x, double y, double w, double h, string text, string color, double size,
+            bool bold = false, string align = "l", bool fit = false) =>
+            shapes.Add(Shape(++id, "Text", x, y, w, h, "rect", new XElement(A + "noFill"), null,
+                TextBody(text, color, size, bold, align, fit)));
+        void Panel(string name, double x, double y, double w, double h, string fill, string? border = null) =>
+            shapes.Add(Shape(++id, name, x, y, w, h, "rect", Fill(fill), border == null ? null : Stroke(border, 1.5)));
+        string Number(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+        string Percent(double value) => (value * 100).ToString("0.#", CultureInfo.InvariantCulture) + "%";
+        string translation = mapping.Translation is { } delta
+            ? FormattableString.Invariant($"({delta.X:0.###}, {delta.Y:0.###}, {delta.Z:0.###}) mm")
+            : "Not established";
+        var columns = new[]
+        {
+            (Heading: "AXIS AND SPLIT", Rows: new (string Label, string Value)[]
+            {
+                ("Endpoint / strict 3D axis tolerance", $"{Number(options.EndpointTolerance)} mm"),
+                ("Shared angle / 3D axis direction", $"{Number(options.Angle)} degrees"),
+                ("Span / internal join limit", $"{Number(options.JoinLimit)} mm"),
+                ("Minimum ETABS segment containment", Percent(options.SegmentCoverage)),
+                ("Minimum shared span / group coverage", Percent(options.SpanCoverage)),
+                ("Maximum split lateral offset", $"{Number(options.ReviewLateral)} mm"),
+                ("Maximum split vertical offset", $"{Number(options.SplitVertical)} mm")
+            }),
+            (Heading: "REVIEW AND EXTENSION", Rows: new (string Label, string Value)[]
+            {
+                ("Maximum offset / chain vertical offset", $"{Number(options.ReviewVertical)} mm"),
+                ("Mutual-nearest runner-up margin", $"{Number(options.RunnerUpMargin)} mm"),
+                ("Minimum standard longer-span coverage", Percent(options.MinLongCoverage)),
+                ("Minimum end-extension shorter-span coverage", Percent(options.MinShortCoverage)),
+                ("One-to-one / chain outer-end limit", $"{Number(options.EndLimit)} mm"),
+                ("ETABS split-group outer overhang", $"{Number(options.SplitOverhang)} mm"),
+                ("Chain segment overlap must exceed", $"{Number(options.ChainLinkOverlap)} mm")
+            })
+        };
+        Panel("White background", 0, 0, Width, Height, White);
+        Panel("Navy masthead", 0, 0, Width, 127, Navy);
+        Text(40, 16, 1500, 23, "BEAM MAPPING  /  RUN CONFIGURATION", Cyan, 15, bold: true);
+        Text(40, 43, 1750, 60, "Current mapping settings", White, 42, bold: true);
+        Text(42, 145, 2220, 38,
+            $"Run {mapping.RunId}   |   {mapping.Alignment}   |   Translation: {translation}",
+            Muted, 17, fit: true);
+
+        const double panelY = 220, panelWidth = 1090, panelHeight = 850, panelHeader = 58;
+        double[] panelX = { 40, 1174 };
+        for (int column = 0; column < columns.Length; column++)
+        {
+            double x = panelX[column];
+            Panel($"{columns[column].Heading} panel", x, panelY, panelWidth, panelHeight, White, Border);
+            Panel($"{columns[column].Heading} header", x, panelY, panelWidth, panelHeader, PanelTint, Border);
+            Text(x + 22, panelY + 15, panelWidth - 44, 30, columns[column].Heading, Navy, 20, bold: true);
+            for (int row = 0; row < columns[column].Rows.Length; row++)
+            {
+                var (label, value) = columns[column].Rows[row];
+                double y = panelY + panelHeader + 18 + row * 104;
+                Text(x + 22, y, 735, 54, label, Muted, 19, fit: true);
+                Text(x + 765, y, panelWidth - 787, 54, value, Navy, 21, bold: true, align: "r", fit: true);
+                if (row < columns[column].Rows.Length - 1)
+                    Panel("Setting row divider", x + 20, y + 78, panelWidth - 40, 1, Border);
+            }
+        }
+        Text(42, 1128, 2220, 34,
+            "Settings used for this mapping run. Geometric assignments are not design or structural-identity verification.",
+            Muted, 16, fit: true);
+        return new XElement(P + "sld", new XElement(P + "cSld", shapes), MapOverride());
     }
 
     private static XElement Slide(MappingReview review, int index)

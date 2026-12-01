@@ -31,6 +31,7 @@ if (args.Length == 2 && args[0] == "--decision-fixture")
 }
 
 const string Draft = "DRAFT - ENGINEER REVIEW REQUIRED";
+BeamScheduleFormTests.Run();
 var fractions = ZoneFractions.Create(.25, .5, .25);
 var model = DispatchProxy.Create<cSapModel, ModelProxy>();
 var frame = DispatchProxy.Create<cFrameObj, FrameProxy>();
