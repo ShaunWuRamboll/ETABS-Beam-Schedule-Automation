@@ -30,7 +30,7 @@ internal sealed class BeamScheduleForm : Form
     public BeamScheduleForm(cSapModel model)
     {
         this.model = model;
-        Text = "RC Beam Schedule - Design Demands";
+        Text = "RB Beam Schedule Automation";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(780, 760);
         MinimumSize = new Size(620, 560);
@@ -89,9 +89,15 @@ internal sealed class BeamScheduleForm : Form
         var zoneSection = CreateSection("Demand zones");
         scopePage.Controls.Add(zoneSection);
         AddNote(zoneSection, "All beams use three positive fractions totaling 1; there is no separate cantilever zoning. Boundaries use clear length between ETABS offsets, not bar cut-off lengths.");
-        zoneI = AddText(zoneSection, "I-end zone fraction", "0.25");
-        zoneMiddle = AddText(zoneSection, "Middle zone fraction", "0.50");
-        zoneJ = AddText(zoneSection, "J-end zone fraction", "0.25");
+        zoneI = AddText(zoneSection, "I-end zone fraction", "0.25", singleLine: true);
+        zoneMiddle = AddText(zoneSection, "Middle zone fraction", "0.50", singleLine: true);
+        zoneJ = AddText(zoneSection, "J-end zone fraction", "0.25", singleLine: true);
+        foreach (var input in new[] { zoneI, zoneMiddle, zoneJ })
+        {
+            var rowStyle = zoneSection.RowStyles[zoneSection.GetRow(input)];
+            rowStyle.SizeType = SizeType.Percent;
+            rowStyle.Height = 100f / 3;
+        }
 
         var rebarPage = CreatePage("Reinforcement", tabs);
         var barsSection = CreateSection("Longitudinal bars");
@@ -115,11 +121,19 @@ internal sealed class BeamScheduleForm : Form
         linkSpacingStep = AddText(linksSection, "Link spacing increment (mm)", "50");
         AddNote(linksSection, "One outer link is two effective legs; each additional hook is one. Check hook anchorage and project detailing rules.");
 
-        var outputPage = CreatePage("Output and review", tabs);
+        var outputPage = CreatePage("Revit mapping setting", tabs);
         var outputSection = CreateSection("Schedule output");
+        outputSection.AutoSizeMode = AutoSizeMode.GrowOnly;
+        outputSection.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 100);
         outputPage.Controls.Add(outputSection);
+        outputPage.Layout += (_, _) => outputSection.MinimumSize = new Size(
+            Math.Max(480, outputPage.ClientSize.Width - outputPage.Padding.Horizontal
+                - SystemInformation.VerticalScrollBarWidth - 8), 0);
         AddNote(outputSection, "Excel: one row per beam with area ratios. CSV: station data only.");
         revitWorkbook = AddText(outputSection, "Revit beam schedule (.xlsx)", "");
+        var workbookLabel = outputSection.GetControlFromPosition(0, outputSection.GetRow(revitWorkbook))!;
+        outputSection.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute,
+            workbookLabel.PreferredSize.Width + workbookLabel.Margin.Horizontal);
         var mappingButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         var browseRevit = new Button { Text = "Browse...", AutoSize = true };
         browseRevit.Click += (_, _) => BrowseRevitWorkbook();
@@ -128,15 +142,8 @@ internal sealed class BeamScheduleForm : Form
         mappingButtons.Controls.Add(browseRevit);
         mappingButtons.Controls.Add(clearRevit);
         AddWideControl(outputSection, mappingButtons);
-        AddNote(outputSection, "Mapping follows seven ordered geometric checks, including end-extension review. "
-            + "Matched means assigned by geometry, not independently verified. Revit Marks and group IDs are included.");
-
-        var mappingPage = CreatePage("Revit mapping settings", tabs);
         var mappingSection = CreateSection("Mapping thresholds");
-        mappingPage.Controls.Add(mappingSection);
-        AddNote(mappingSection, "Optional Revit mapping adds a decision workbook and companion PowerPoint. "
-            + "Mapping uses the full model; a selected story limits only the review view. Coverage values are fractions (0 to 1). "
-            + "One-to-one end-extension also limits chain-pair outer ends; split-group overhang applies to multiple ETABS segments matched to one Revit beam.");
+        outputPage.Controls.Add(mappingSection);
         var defaults = RevitMappingOptions.Default;
         void MappingField(string name, string label, double value)
         {
@@ -150,7 +157,7 @@ internal sealed class BeamScheduleForm : Form
         MappingField(nameof(defaults.ReviewLateral), "Maximum lateral offset (mm)", defaults.ReviewLateral);
         MappingField(nameof(defaults.ReviewVertical), "Maximum vertical offset (mm)", defaults.ReviewVertical);
         MappingField(nameof(defaults.EndLimit), "Maximum one-to-one / chain-end extension (mm)", defaults.EndLimit);
-        MappingField(nameof(defaults.SplitOverhang), "Maximum ETABS split-group overhang (mm)", defaults.SplitOverhang);
+        MappingField(nameof(defaults.SplitOverhang), "Maximum ETABS group outer extension: many-to-one (mm)", defaults.SplitOverhang);
         var resetMapping = new Button { Text = "Reset to defaults", AutoSize = true };
         resetMapping.Click += (_, _) =>
         {
@@ -169,11 +176,11 @@ internal sealed class BeamScheduleForm : Form
         mappingSection.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 100);
         mappingSection.MinimumSize = new Size(labelWidth + 140, 0);
 
-        var postReviewPage = CreatePage("Post-review BIMster", tabs);
+        var postReviewPage = CreatePage("Post-review", tabs);
         var postReviewSection = CreateSection("Reviewed workbook processing");
         postReviewPage.Controls.Add(postReviewSection);
         AddNote(postReviewSection, "After engineering review, process the saved ETABS workbook to refresh Revit mark links "
-            + "and create an IFC table using the shared BIMster schema. Source workbooks are never overwritten.");
+            + "and create an IFC table schema. Source workbooks are never overwritten.");
         reviewedWorkbook = AddText(postReviewSection, "Reviewed ETABS workbook (.xlsx)", "");
         var reviewedButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         var browseReviewed = new Button { Text = "Browse...", AutoSize = true };
@@ -186,11 +193,9 @@ internal sealed class BeamScheduleForm : Form
         allowOneToManyTest = new CheckBox
         {
             AutoSize = true,
-            Text = "TEST ONLY: activate every current Accept decision, including one-to-many links"
+            Text = "TEST ONLY: also activate conflicting accepts that assign one ETABS beam to multiple Revit elements"
         };
         AddWideControl(postReviewSection, allowOneToManyTest);
-        AddNote(postReviewSection, "Without the test option, accepted decisions that reuse an ETABS or Revit beam remain inactive. "
-            + "Unknown endpoint direction uses the larger I/J top detail at both ends; bottom detail uses the maximum area per Revit mark.");
         var processReviewed = new Button { Text = "Process reviewed workbook and export IFC", AutoSize = true };
         processReviewed.Click += ProcessReviewedWorkbook;
         AddWideControl(postReviewSection, processReviewed);
@@ -282,7 +287,7 @@ internal sealed class BeamScheduleForm : Form
             if (!string.IsNullOrWhiteSpace(reviewedWorkbook.Text)
                 && string.Equals(Path.GetFullPath(reviewedWorkbook.Text.Trim()), Path.GetFullPath(dialog.FileName),
                     StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("The export cannot overwrite the reviewed ETABS workbook selected in Post-review BIMster.");
+                throw new InvalidOperationException("The export cannot overwrite the reviewed ETABS workbook selected in Post-review.");
             RevitMappingOptions? mappingOptions = null;
             string revitPath = revitWorkbook.Text.Trim();
             if (isWorkbook && revitPath.Length > 0)
@@ -495,7 +500,7 @@ internal sealed class BeamScheduleForm : Form
                 + $"\nSummary rows with Revit Marks: {result.SummaryRowsWithMarks}; connected top-end pairs: {result.ConnectedTopPairs}."
                 + $"\nUnmatched Revit beams highlighted with blank details: {result.UnmatchedIfcRows}."
                 + $"\nProcessed workbook: {summaryDialog.FileName}\nIFC table: {ifcDialog.FileName}"
-                + (testMode ? "\nTEST MODE: one-to-many accepted links were activated." : ""),
+                + (testMode ? "\nTEST MODE: conflicting ETABS-to-Revit assignments were activated." : ""),
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)

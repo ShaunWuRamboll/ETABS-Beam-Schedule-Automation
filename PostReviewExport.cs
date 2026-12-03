@@ -219,8 +219,7 @@ internal static class PostReviewExport
             if (!pair.Decision.Equals("Accept", StringComparison.OrdinalIgnoreCase)) continue;
 
             bool conflict = !allowOneToManyTest && activeLinks.Any(link =>
-                link.EtabsId.Equals(pair.EtabsId, StringComparison.OrdinalIgnoreCase)
-                || link.RevitId.Equals(pair.RevitId, StringComparison.OrdinalIgnoreCase));
+                link.EtabsId.Equals(pair.EtabsId, StringComparison.OrdinalIgnoreCase));
             bool active = !conflict;
             if (conflict) skippedConflicts++;
             else
@@ -233,7 +232,8 @@ internal static class PostReviewExport
             }
             Set(effective, cellUpdates, effectiveRow, "Decision state", "Accept");
             Set(effective, cellUpdates, effectiveRow, "Effective status", conflict
-                ? "Conflict: beam already claimed" : allowOneToManyTest ? "Visual override (test one-to-many)" : "Visual override");
+                ? "Conflict: ETABS beam already assigned to another Revit element"
+                : allowOneToManyTest ? "Visual override (test one-to-many)" : "Visual override");
             Set(effective, cellUpdates, effectiveRow, "Active", active ? "Yes" : "No");
             Set(effective, cellUpdates, effectiveRow, "Review provenance", allowOneToManyTest
                 ? "Visual Review " + pair.ReviewId + ": Accept; test one-to-many interpretation"
@@ -840,13 +840,55 @@ internal static class PostReviewExport
     {
         using var sourceFile = File.Open(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var sourceZip = new ZipArchive(sourceFile, ZipArchiveMode.Read);
+        var workbookRelationsEntry = sourceZip.GetEntry("xl/_rels/workbook.xml.rels");
+        var calcChainRelationships = new HashSet<string>(StringComparer.Ordinal);
+        if (workbookRelationsEntry != null)
+        {
+            using var relationshipStream = workbookRelationsEntry.Open();
+            var relationships = XDocument.Load(relationshipStream);
+            foreach (var relationship in relationships.Descendants(P + "Relationship")
+                         .Where(item => ((string?)item.Attribute("Type"))?.EndsWith("/calcChain", StringComparison.Ordinal) == true))
+            {
+                string target = (string?)relationship.Attribute("Target")
+                    ?? throw new InvalidDataException("Calculation-chain relationship has no target.");
+                calcChainRelationships.Add(RelationshipPath(target));
+            }
+        }
+        if (sourceZip.GetEntry("xl/calcChain.xml") != null)
+            calcChainRelationships.Add("xl/calcChain.xml");
+
         using var outputFile = File.Create(outputPath);
         using var outputZip = new ZipArchive(outputFile, ZipArchiveMode.Create);
         foreach (var sourceEntry in sourceZip.Entries)
         {
+            if (calcChainRelationships.Contains(sourceEntry.FullName)) continue;
             var outputEntry = outputZip.CreateEntry(sourceEntry.FullName, CompressionLevel.Optimal);
             using var input = sourceEntry.Open();
             using var output = outputEntry.Open();
+            if (sourceEntry.FullName == "xl/_rels/workbook.xml.rels" && calcChainRelationships.Count > 0)
+            {
+                var document = XDocument.Load(input);
+                document.Descendants(P + "Relationship")
+                    .Where(relationship =>
+                    {
+                        string? type = (string?)relationship.Attribute("Type");
+                        string? target = (string?)relationship.Attribute("Target");
+                        return type?.EndsWith("/calcChain", StringComparison.Ordinal) == true
+                            || target != null && calcChainRelationships.Contains(RelationshipPath(target));
+                    }).Remove();
+                document.Save(output, SaveOptions.DisableFormatting);
+                continue;
+            }
+            if (sourceEntry.FullName == "[Content_Types].xml" && calcChainRelationships.Count > 0)
+            {
+                XNamespace contentTypes = "http://schemas.openxmlformats.org/package/2006/content-types";
+                var document = XDocument.Load(input);
+                document.Descendants(contentTypes + "Override")
+                    .Where(part => calcChainRelationships.Contains(((string?)part.Attribute("PartName"))?.TrimStart('/') ?? ""))
+                    .Remove();
+                document.Save(output, SaveOptions.DisableFormatting);
+                continue;
+            }
             if (patches.TryGetValue(sourceEntry.FullName, out var patch))
             {
                 using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });

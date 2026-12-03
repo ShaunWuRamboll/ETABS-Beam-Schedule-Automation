@@ -1,4 +1,4 @@
-# ETABS Beam Schedule Plugin
+# RB Beam Schedule Automation
 
 This plugin exports a draft concrete beam schedule for ETABS 22 and 23.
 Automatic reinforcement proposals are area-based suggestions, not completed
@@ -39,11 +39,19 @@ The running ETABS session continues using its previously loaded assembly.
 After rebuilding, restart ETABS and load the rebuilt DLL to use the updated
 export logic; closing and reopening only the plugin window is not sufficient.
 
+The assembly name is `RBBeamScheduleAutomation`, matching the entry-point type
+`RBBeamScheduleAutomation.cPlugin`. Keep these names consistent when renaming
+the assembly; changing only the DLL/assembly name breaks entry-point lookup.
+The window title and ETABS menu text can contain spaces independently.
+
 ## Load in ETABS
 
 1. Open a model in ETABS 22 or 23.
 2. Select **Tools > Add/Show Plugins**, then **Browse**.
-3. Select `bin\Release\net8.0-windows\BeamSchedulePlugin.dll` and click **Add**.
+3. Select `bin\Release\net8.0-windows\RBBeamScheduleAutomation.dll`, set **Menu Text**
+   to `RB Beam Schedule Automation`, and click **Add**. ETABS stores this menu
+   label separately from the plugin DLL. If an older plugin is already
+   registered, remove that entry and add the renamed DLL.
 4. Run the plugin from the **Tools** menu. Keep the output files together.
 5. Choose all beams, selected beams, or **Specified groups** and enter ETABS
    group names in the text box, one per line.
@@ -119,7 +127,7 @@ Saving the export may replace an existing file after confirmation.
 
 ## Optional Revit beam mapping (Excel only)
 
-In **Output and review**, browse for an optional **Revit beam schedule (.xlsx)**
+In **Revit mapping setting**, browse for an optional **Revit beam schedule (.xlsx)**
 before exporting. **Clear** removes the selection. Leaving it blank preserves
 the beam summary without a mapping sheet; CSV always exports station data only and ignores
 the Revit selection. The Revit workbook must have an **RC Beam Schedule**
@@ -142,16 +150,19 @@ separately, not counted as valid unmatched Revit beams. Unreadable workbooks or
 missing/duplicate required headers stop the export with an error so the selection
 can be corrected or cleared.
 
-The **Revit mapping settings** tab exposes endpoint tolerance, angle, long-
+The **Revit mapping setting** tab places the workbook selector above the mapping
+thresholds and the included-information section below them. It exposes endpoint tolerance, angle, long-
 and short-span projection coverage, lateral and vertical offsets, maximum
-one-to-one end-extension, and maximum ETABS split-group overhang. The latter
-controls multiple connected ETABS segments matched to one Revit beam. The
+one-to-one end-extension, and **Maximum ETABS group outer extension: many-to-one (mm)**. The latter
+limits how far the existing projected outer ETABS ends may extend beyond one
+Revit beam. It does not lengthen segments or increase their combined in-span
+coverage. The
 other thresholds use the defaults in the table below.
 **Reset to defaults** restores all editable mapping thresholds without changing
 the selected workbook or other export settings. Mapping settings apply when exporting Excel
 with a Revit workbook selected or when running **Map two workbooks and export
 review**. The button prompts for the Revit workbook if none was selected under
-**Output and review**, then asks for the ETABS workbook and output filename.
+**Revit mapping setting**, then asks for the ETABS workbook and output filename.
 Coverage inputs are inclusive fractions from 0 to 1; the angle is
 0 to 90 degrees; distances are non-negative and the endpoint tolerance must be
 positive. All settings must be finite.
@@ -219,8 +230,9 @@ The chain check measures all constituent endpoints against the opposite span.
 Staggered internal split locations do not have to align.
 
 Both 1:1 offset passes require mutual-nearest candidates ranked by
-maximum 3D endpoint-to-axis residual, with a **25 mm runner-up margin in both
-directions** (exactly 25 mm is accepted). Candidates at all eligible elevations
+maximum 3D endpoint-to-axis residual, with a **Minimum second best clearance**
+of **25 mm in both directions** (exactly 25 mm is accepted). Review reasons
+refer to this difference as the **second best margin**. Candidates at all eligible elevations
 compete together without a separate low-elevation priority.
 Competing strict-axis targets, split groups sharing a source segment, ambiguous
 chain neighbors and competing chain pairings are audited rather than forced.
@@ -279,9 +291,9 @@ reinforcement, or model freshness. Neither model nor the source Revit workbook
 is modified, and the export cannot overwrite the selected Revit source.
 Project workbooks are not required for tests; all mapping fixtures are synthetic.
 
-## Post-review BIMster export
+## Post-review export
 
-Use the **Post-review BIMster** tab after editing and saving the engineering
+Use the **Post-review** tab after editing and saving the engineering
 decisions in **Visual Review**. Select the reviewed ETABS workbook, then save
 separate processed-workbook and IFC outputs. The processor updates the mapping
 and effective-link sheets, adds linked Revit Marks to the beam summary, and
@@ -291,11 +303,12 @@ is needed; schema fields without corresponding data in the ETABS/Revit schedule
 are left blank. The general **Export schedule** button is disabled while this
 tab is selected; use **Process reviewed workbook and export IFC** instead.
 
-Current accepted decisions activate only when they do not reuse an ETABS beam
-or Revit ElementId already linked by another active decision. Conflicting
-accepts stay inactive unless **TEST ONLY: activate every current Accept
-decision, including one-to-many links** is enabled; this option is for
-evaluation, not an engineering-approved export. Connected alphabetic mark
+Accepted decisions may link multiple ETABS segments to the same Revit ElementId.
+An ETABS beam cannot be assigned to multiple Revit elements during normal
+processing. Such conflicting accepts stay inactive unless **TEST ONLY: also
+activate conflicting accepts that assign one ETABS beam to multiple Revit
+elements** is enabled; this option is for evaluation, not an
+engineering-approved export. Connected alphabetic mark
 sequences (for example `1B10` to `1B10a` to `1B10b`) use the larger
 top-reinforcement area at each adjoining end. For unknown endpoint direction,
 the larger I/J top detail is used at both ends. The largest bottom-reinforcement
@@ -327,6 +340,13 @@ and IFC export tests with:
 dotnet run --project .\tests\BeamScheduleTests.csproj -c Release
 ```
 
+After building the plugin, verify entry-point discovery and instantiation with:
+
+```powershell
+dotnet run --project .\tests\BeamScheduleTests.csproj -c Release -- --plugin-entrypoint `
+  ".\bin\Release\net8.0-windows\RBBeamScheduleAutomation.dll"
+```
+
 To run the post-review processor against a reviewed workbook and write separate
 processed-workbook and IFC outputs:
 
@@ -335,8 +355,9 @@ dotnet run --project .\tests\BeamScheduleTests.csproj -c Release -- --post-revie
   "C:\path\Reviewed ETABS.xlsx" "C:\path\Processed ETABS.xlsx" "C:\path\BIMster IFC.xlsx"
 ```
 
-Append `--allow-one-to-many-test` to exercise conflicting accepted visual links;
-this is test-only and does not indicate engineering approval.
+Append `--allow-one-to-many-test` to exercise conflicting accepted visual links,
+including assigning one ETABS beam to multiple Revit elements; this is test-only
+and does not indicate engineering approval.
 
 Optional offline verification against the full Grasshopper trial inputs:
 

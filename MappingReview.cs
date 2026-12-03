@@ -93,8 +93,8 @@ internal static class MappingDecisionSheets
             string Claims(string col, string filterCol, string filter) =>
                 $"COUNTIFS({Match(EffectiveRange(col), $"{col}{e}")},{EffectiveRange(filterCol)},\"{filter}\")";
             string status = $"IF(K{e}<>\"Accept\",K{e},IF(OR({Claims("C", "J", "Automatic")}>0," +
-                $"{Claims("E", "J", "Automatic")}>0,{Claims("C", "K", "Accept")}>1,{Claims("E", "K", "Accept")}>1)," +
-                "\"Conflict: beam already claimed\",\"Visual override\"))";
+                $"{Claims("C", "K", "Accept")}>1)," +
+                "\"Conflict: ETABS beam already assigned to another Revit element\",\"Visual override\"))";
             visual.Add(new object?[] { pair.Id, pair.Level, pair.Etabs.StableId, pair.Etabs.DisplayName,
                 pair.Revit.StableId, pair.Revit.DisplayName, m.LongerCoverage, m.ShorterCoverage, m.Angle,
                 m.Lateral, m.Vertical, m.StartDifference, m.EndDifference, pair.Reason, mapping.RunId, null, null, null,

@@ -28,6 +28,17 @@ internal static class RevitMappingPasses
     internal static readonly string[] PassNames = { "Endpoint", "Strict axis / split", "Offset review",
         "Split found (offset)", "End-extension review", "Split found (extended)", "Chain-to-chain review" };
 
+    internal static string MappingSheetPassName(MappingLink link) => link.Pass switch
+    {
+        3 => "Offset",
+        5 => "End-extension",
+        7 => "Chain-to-chain",
+        _ => link.PassName
+    };
+
+    internal static string MappingSheetMatchFlag(MappingLink link) => link.Pass >= 3
+        ? $"{MappingSheetPassName(link)} matched" : "Strict geometric match";
+
     private sealed record Line(BeamPoint Start, BeamPoint End)
     {
         internal BeamPoint Direction => End - Start;
@@ -50,7 +61,7 @@ internal static class RevitMappingPasses
     {
         mapping.Options.Validate();
         var (EndpointTolerance, Angle, JoinLimit, SegmentCoverage, SpanCoverage, ReviewLateral, SplitVertical,
-            ReviewVertical, RunnerUpMargin, EndLimit, SplitOverhang, ChainLinkOverlap, MinLongCoverage,
+            ReviewVertical, MinimumSecondBestClearance, EndLimit, SplitOverhang, ChainLinkOverlap, MinLongCoverage,
             MinShortCoverage) = mapping.Options;
         if (mapping.Translation is not { } translation) return mapping;
         var etabs = mapping.Etabs.Select(b => new Line(b.Start + translation, b.End + translation)).ToArray();
@@ -145,7 +156,7 @@ internal static class RevitMappingPasses
                 p.Metrics with { GroupCoverage = coverage, MaximumGap = maximumGap, MaximumOverlap = overlap }, parts.Length);
         }
 
-        bool Clear(Candidate[] nearest) => nearest.Length == 1 || nearest[1].Distance - nearest[0].Distance >= RunnerUpMargin;
+        bool Clear(Candidate[] nearest) => nearest.Length == 1 || nearest[1].Distance - nearest[0].Distance >= MinimumSecondBestClearance;
         var extensionRejections = new Dictionary<(int Source, int Target), string>();
         void Reviews(IEnumerable<Candidate> candidates, int pass)
         {
@@ -162,7 +173,7 @@ internal static class RevitMappingPasses
                 string? reason = nearest[0].Target != c.Target || reverse[0].Source != c.Source
                     ? "Not mutually nearest among unresolved offset and eligible candidates."
                     : !Clear(nearest) || !Clear(reverse)
-                        ? FormattableString.Invariant($"Runner-up margin is below {RunnerUpMargin:R} mm in at least one direction.")
+                        ? FormattableString.Invariant($"Second best margin is below {MinimumSecondBestClearance:R} mm in at least one direction.")
                         : null;
                 if (reason != null)
                 {

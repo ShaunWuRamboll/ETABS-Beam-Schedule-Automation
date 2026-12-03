@@ -1,13 +1,14 @@
 using CSiAPIv1;
+using BeamSchedulePlugin;
 
-namespace BeamSchedulePlugin;
+namespace RBBeamScheduleAutomation;
 
 public class cPlugin : cPluginContract
 {
     public int Info(ref string text)
     {
-        text = "Beam Schedule Plugin: exports a draft schedule of ETABS concrete beam design demands. "
-            + "Reinforcement selection and detailing are not implemented.";
+        text = "RB Beam Schedule Automation: exports a draft schedule of ETABS concrete beam design demands. "
+            + "Reinforcement proposals and detailing require engineering review.";
         return 0;
     }
 
@@ -24,7 +25,7 @@ public class cPlugin : cPluginContract
             errorCode = 1;
             MessageBox.Show(
                 $"The plugin could not start:{Environment.NewLine}{ex}",
-                "Beam Schedule Plugin",
+                "RB Beam Schedule Automation",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }

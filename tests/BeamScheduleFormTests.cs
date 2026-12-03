@@ -22,7 +22,12 @@ internal static class BeamScheduleFormTests
                 };
                 form.Shown += async (_, _) =>
                 {
-                    try { await CheckExportLifecycle(form); }
+                    try
+                    {
+                        CheckZoneAlignment(form);
+                        CheckMergedMappingTab(form);
+                        await CheckExportLifecycle(form);
+                    }
                     catch (Exception ex) { failure = ex; }
                     finally { form.Close(); }
                 };
@@ -36,6 +41,74 @@ internal static class BeamScheduleFormTests
             throw new InvalidOperationException("Export progress UI test timed out.");
         if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         Console.WriteLine("Export progress UI tests passed.");
+    }
+
+    private static void CheckZoneAlignment(BeamScheduleForm form)
+    {
+        Check(form.Text == "RB Beam Schedule Automation", "The plugin window title is incorrect.");
+        var controls = Descendants(form).ToArray();
+        var originalSize = form.Size;
+        foreach (var size in new[] { originalSize, new System.Drawing.Size(620, 560), new System.Drawing.Size(1000, 900) })
+        {
+            form.Size = size;
+            form.PerformLayout();
+            var inputCenters = new List<int>();
+            foreach (string name in new[] { "I-end zone fraction", "Middle zone fraction", "J-end zone fraction" })
+            {
+                var label = controls.OfType<Label>().Single(control => control.Text == name);
+                var section = (TableLayoutPanel)label.Parent!;
+                var input = section.GetControlFromPosition(1, section.GetRow(label))!;
+                int labelCenter = label.Top + label.Height / 2;
+                int inputCenter = input.Top + input.Height / 2;
+                inputCenters.Add(inputCenter);
+                Check(Math.Abs(labelCenter - inputCenter) <= 2,
+                    $"{name} label and input are vertically misaligned: {labelCenter} vs {inputCenter}.");
+            }
+            Check(Math.Abs((inputCenters[1] - inputCenters[0]) - (inputCenters[2] - inputCenters[1])) <= 1,
+                $"Zone inputs must be equally spaced vertically; centers were {string.Join(", ", inputCenters)}.");
+        }
+        form.Size = originalSize;
+    }
+
+    private static void CheckMergedMappingTab(BeamScheduleForm form)
+    {
+        var tabs = Descendants(form).OfType<TabControl>().Single();
+        Check(tabs.TabPages.Cast<TabPage>().Select(page => page.Text).SequenceEqual(new[]
+        {
+            "Scope and zones", "Reinforcement", "Revit mapping setting", "Post-review"
+        }), "Workbook selection and mapping thresholds must share one tab.");
+        tabs.SelectedIndex = 2;
+        form.PerformLayout();
+        var page = tabs.SelectedTab!;
+        var controls = Descendants(page).ToArray();
+        var headings = controls.OfType<Label>().ToArray();
+        var output = headings.Single(label => label.Text == "Schedule output").Parent!;
+        var thresholds = headings.Single(label => label.Text == "Mapping thresholds").Parent!;
+        var included = headings.Single(label => label.Text == "Included information").Parent!;
+        var workbookLabel = headings.Single(label => label.Text == "Revit beam schedule (.xlsx)");
+        var workbookSection = (TableLayoutPanel)output;
+        var workbookInput = workbookSection.GetControlFromPosition(1, workbookSection.GetRow(workbookLabel))!;
+        Check(workbookInput.Width >= form.ClientSize.Width / 2,
+            $"The Revit workbook path field must use at least half the default window width; input={workbookInput.Width}, window={form.ClientSize.Width}, section={output.Width}, columns={string.Join(", ", workbookSection.GetColumnWidths())}.");
+        Check(output.Parent == thresholds.Parent && thresholds.Parent == included.Parent
+            && output.Bottom <= thresholds.Top && thresholds.Bottom <= included.Top,
+            "Mapping thresholds must sit between workbook selection and included information.");
+        var workbookButtons = controls.OfType<Button>().Single(button => button.Text == "Browse...").Parent!;
+        int selectorBottom = output.Top + workbookButtons.Bottom;
+        Check(thresholds.Top - selectorBottom <= 40,
+            $"Mapping thresholds must follow the selector without unused space; gap was {thresholds.Top - selectorBottom}px.");
+        Check(!headings.Any(label => label.Text.StartsWith("Mapping follows seven ordered")
+            || label.Text.StartsWith("Optional Revit mapping adds")),
+            "The removed mapping explanations must not appear on the merged tab.");
+        var thresholdInputs = thresholds.Controls.OfType<TextBox>().ToArray();
+        Check(thresholdInputs.Length == 8, "All eight editable mapping thresholds must remain available.");
+        string original = thresholdInputs[0].Text;
+        thresholdInputs[0].Text = "123";
+        controls.OfType<Button>().Single(button => button.Text == "Reset to defaults").PerformClick();
+        Check(thresholdInputs[0].Text == original, "Reset to defaults must still work on the merged tab.");
+        Check(controls.OfType<Button>().Single(button => button.Text == "Map two workbooks and export review").Enabled,
+            "Workbook review export must remain available.");
+        tabs.SelectedIndex = 0;
     }
 
     private static async Task CheckExportLifecycle(BeamScheduleForm form)

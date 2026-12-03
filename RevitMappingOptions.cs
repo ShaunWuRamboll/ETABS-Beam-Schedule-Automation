@@ -9,7 +9,7 @@ internal sealed record RevitMappingOptions(
     double ReviewLateral = 850,
     double SplitVertical = 100,
     double ReviewVertical = 750,
-    double RunnerUpMargin = 25,
+    double MinimumSecondBestClearance = 25,
     double EndLimit = 1500,
     double SplitOverhang = 350,
     double ChainLinkOverlap = 1,
@@ -42,7 +42,7 @@ internal sealed record RevitMappingOptions(
         NonNegative(ReviewLateral, "Review lateral offset");
         NonNegative(SplitVertical, "Review split vertical offset");
         NonNegative(ReviewVertical, "Offset / chain vertical offset");
-        NonNegative(RunnerUpMargin, "Runner-up margin");
+        NonNegative(MinimumSecondBestClearance, "Minimum second best clearance");
         NonNegative(EndLimit, "End-extension / chain outer-end limit");
         NonNegative(SplitOverhang, "Extended split outer overhang");
         NonNegative(ChainLinkOverlap, "Chain segment link overlap");

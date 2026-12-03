@@ -48,7 +48,7 @@ internal static class RevitMappingTests
         var longTarget = Beam("R", -15, 1015);
         Check(RevitBeamMatcher.Match(new[] { source }, Data(longTarget)).Translation == null,
             "Default endpoint tolerance must reject the longer target.");
-        var custom = defaults with { EndpointTolerance = 15, RunnerUpMargin = 30 };
+        var custom = defaults with { EndpointTolerance = 15, MinimumSecondBestClearance = 30 };
         var mapped = RevitBeamMatcher.Match(new[] { source }, Data(longTarget), options: custom);
         Check(mapped.Pairs.Count == 1 && mapped.Pairs[0].MaximumEndpointError == 15,
             "Edited endpoint tolerance must affect translation voting and endpoint scoring.");
@@ -57,8 +57,9 @@ internal static class RevitMappingTests
         Check(strict.Links.Single().Pass == 2, "Edited endpoint tolerance must also affect strict-axis matching.");
         var ambiguous = RevitMappingPasses.Apply(new RevitMappingResult(Data(Beam("R1", 0, 1000, 100), Beam("R2", 0, 1000, 125)),
             new[] { source }, Array.Empty<SkippedMappingBeam>(), default(BeamPoint), Array.Empty<BeamMappingPair>(), Array.Empty<TranslationScore>()) { Options = custom });
-        Check(ambiguous.Links.Count == 0 && ambiguous.Ambiguities.Any(a => a.Reason.Contains("30 mm")),
-            "Edited runner-up margin must govern review matching and its warning.");
+        Check(ambiguous.Links.Count == 0 && ambiguous.Ambiguities.Any(a =>
+                a.Reason == "Second best margin is below 30 mm in at least one direction."),
+            "Edited second best clearance must govern review matching and its warning.");
         RevitMappingResult WithOptions(MappingBeam[] sources, RevitMappingOptions options, params MappingBeam[] targets) =>
             RevitMappingPasses.Apply(new RevitMappingResult(Data(targets), sources, Array.Empty<SkippedMappingBeam>(),
                 default(BeamPoint), Array.Empty<BeamMappingPair>(), Array.Empty<TranslationScore>()) { Options = options });
@@ -66,6 +67,10 @@ internal static class RevitMappingTests
         Check(WithOptions(offsetSource, defaults with { ReviewLateral = 500 }, source).Links.Count == 0
             && WithOptions(offsetSource, defaults with { ReviewLateral = 550 }, source).Links.Single().Pass == 3,
             "The shared lateral limit must affect offset review.");
+        var offsetRow = RevitMappingSheet.Rows(WithOptions(offsetSource, defaults with { ReviewLateral = 550 }, source))
+            .Single(row => Equals(row[0], "Segment link"));
+        Check(Equals(offsetRow[6], "Offset") && Equals(offsetRow[8], "Offset matched"),
+            "Assigned offset matches must be labeled as matched, not as visual-review items.");
         var partialSplit = new[] { Beam("A", 0, 400, 100), Beam("B", 400, 850, 100) };
         Check(WithOptions(partialSplit, defaults, source).Links.Count(l => l.Pass == 4) == 2
             && WithOptions(partialSplit, defaults with { SpanCoverage = .86 }, source).Links.All(l => l.Pass != 4),
@@ -78,7 +83,7 @@ internal static class RevitMappingTests
             "Edited join limit must affect chain inference and its links.");
         var rows = RevitMappingSheet.Rows(mapped);
         Check(Equals(rows.Single(r => Equals(r[1], "Endpoint / strict 3D axis tolerance (mm)"))[3], 15d)
-            && Equals(rows.Single(r => Equals(r[1], "Mutual-nearest runner-up margin in both directions (mm)"))[3], 30d),
+            && Equals(rows.Single(r => Equals(r[1], "Minimum second best clearance (mm)"))[3], 30d),
             "Mapping report must contain selected settings.");
     }
 
@@ -225,13 +230,13 @@ internal static class RevitMappingTests
             "Unified competition must also rank higher-elevation sources equally in the reverse direction.");
         var ambiguous = Apply(new[] { Beam("E", 0, 1000) }, Beam("R1", 0, 1000, 100), Beam("R2", 0, 1000, 124.999));
         Check(ambiguous.Links.Count == 0 && ambiguous.Ambiguities.Any(a => a.Pass == 3),
-            "Runner-up margin below 25 mm must be rejected, not forced.");
+            "Second best margin below 25 mm must be rejected, not forced.");
         Check(Apply(new[] { Beam("E", 0, 1000) }, Beam("R1", 0, 1000, 100), Beam("R2", 0, 1000, 125)).Links.Single().Revit.Reference == "R1",
-            "Exactly 25 mm runner-up margin must be accepted.");
+            "Exactly 25 mm second best margin must be accepted.");
         Check(Apply(new[] { Beam("E1", 0, 1000, 100), Beam("E2", 0, 1000, 125) }, target).Links.Single().Etabs.Reference == "E1",
-            "Exactly 25 mm runner-up margin must also be accepted target-to-source.");
+            "Exactly 25 mm second best margin must also be accepted target-to-source.");
         var reverseTie = Apply(new[] { Beam("E1", 0, 1000, 100), Beam("E2", 0, 1000, 120) }, target);
-        Check(reverseTie.Links.Count == 0 && reverseTie.Ambiguities.Count > 0, "The runner-up margin must also hold target-to-source.");
+        Check(reverseTie.Links.Count == 0 && reverseTie.Ambiguities.Count > 0, "The second best clearance must also hold target-to-source.");
         var strictCompeting = Apply(new[] { Beam("E", 0, 1000) }, target, target with { Reference = "duplicate" });
         Check(strictCompeting.Links.Count == 0 && strictCompeting.Ambiguities.Any(a => a.Pass == 2),
             "Strict-axis competition must not silently assign a target.");
@@ -318,6 +323,28 @@ internal static class RevitMappingTests
             "The pair must be an assigned end-extension match with the projected metrics, not a visual candidate.");
         var generated = new MappingReview(matched);
         Check(generated.Levels.Single().Etabs.Single() == source, "A linked ETABS line must appear on the Revit level.");
+        var unmatchedLine = Beam("E-UNMATCHED", 5000, 6000, 500, 700) with { Level = "Story3" };
+        var colorMapping = Apply(new[] { source, unmatchedLine }, target);
+        using (var colorZip = ZipFile.OpenRead(WriteDecisionFixture(Path.Combine(directory, "line-colors.xlsx"),
+            colorMapping)))
+        using (var colorSlide = colorZip.GetEntry("ppt/slides/slide2.xml")!.Open())
+        {
+            XNamespace pColor = "http://schemas.openxmlformats.org/presentationml/2006/main";
+            XNamespace aColor = "http://schemas.openxmlformats.org/drawingml/2006/main";
+            var shapes = XDocument.Load(colorSlide).Descendants(pColor + "sp").ToArray();
+            string LineColor(string name) => (string)shapes.Single(shape =>
+                (string?)shape.Element(pColor + "nvSpPr")?.Element(pColor + "cNvPr")?.Attribute("name") == name)
+                .Descendants(aColor + "ln").Single().Element(aColor + "solidFill")!.Element(aColor + "srgbClr")!.Attribute("val")!;
+            string LabelColor(string name) => (string)shapes.Single(shape =>
+                shape.Descendants(aColor + "t").Any(text => text.Value == name))
+                .Descendants(aColor + "rPr").Single().Element(aColor + "solidFill")!
+                .Element(aColor + "srgbClr")!.Attribute("val")!;
+            var matchedRevitName = colorMapping.Revit.Beams.Single().DisplayName;
+            Check(LineColor(source.DisplayName) == "92D050" && LineColor(unmatchedLine.DisplayName) == "526676"
+                && LabelColor(source.DisplayName) == "92D050" && LabelColor(matchedRevitName) == "92D050"
+                && LabelColor(unmatchedLine.DisplayName) == "10253C",
+                "Matched lines and their Revit/ETABS labels must use light green, distinct from unmatched labels.");
+        }
         var shortLimit = RevitMappingOptions.Default with { EndLimit = 100 };
         RevitMappingResult WithShortLimit(MappingBeam r) => RevitMappingPasses.Apply(
             new(new RevitScheduleData("synthetic.xlsx", new[] { r }, Array.Empty<SkippedMappingBeam>()),
@@ -349,7 +376,7 @@ internal static class RevitMappingTests
         var ambiguous = Apply(new[] { source }, target, other);
         var review = new MappingReview(ambiguous, "3");
         Check(ambiguous.Links.Count == 0 && review.Pairs.Count == 2 && review.Levels.Count == 1,
-            "Runner-up margin must preserve both same-level visual alternatives.");
+            "Second best clearance must preserve both same-level visual alternatives.");
         var keepStandard = Apply(new[] { Beam("E", 0, 1800, 0, 500) },
             Beam("offset1", 0, 1800, 100), Beam("offset2", 0, 1800, 105), Beam("extension", -500, 1800, 108));
         Check(keepStandard.Links.Count == 0, "An extension must not bypass unresolved standard offsets in the combined ranking.");
@@ -362,8 +389,12 @@ internal static class RevitMappingTests
         {
             var settingsText = XDocument.Load(settingsSlide).Descendants(a + "t").Select(t => t.Value).ToArray();
             Check(settingsText.Contains("Current mapping settings")
-                && settingsText.Contains("ETABS split-group outer overhang")
-                && settingsText.Contains("350 mm"),
+                && settingsText.Contains("Minimum second best clearance (mm)")
+                && settingsText.Contains("25")
+                && settingsText.Contains("Maximum one-to-one / many-to-many end extension limit")
+                && settingsText.Contains("ETABS group outer extension: many-to-one")
+                && settingsText.Contains("350 mm")
+                && !settingsText.Contains("Chain segment overlap must exceed"),
                 "The first PowerPoint slide must summarize the mapping settings used for the run.");
         }
         using var slide = zip.GetEntry("ppt/slides/slide2.xml")!.Open();
@@ -457,11 +488,42 @@ internal static class RevitMappingTests
         }).ToArray();
         summary = new SummaryTable(labelledRows);
         var mapped = BeamScheduleSummary.WithRevitMapping(summary, imported,
-            RevitMappingOptions.Default with { EndpointTolerance = 15, RunnerUpMargin = 30, SplitOverhang = 425 });
+            RevitMappingOptions.Default with { EndpointTolerance = 15, MinimumSecondBestClearance = 30, SplitOverhang = 425 });
         Check(mapped.Rows.Zip(summary.Rows).All(p => p.First.Take(summary.ColumnHeaders.Count).SequenceEqual(p.Second)),
             "All original reinforcement values and formula objects must be preserved.");
         var scoped = BeamScheduleSummary.WithRevitMapping(new(new[] { summary.Rows[0] }), imported);
         Check(scoped.Mapping!.Etabs.Count == 1, "Mapping must not bypass export scope.");
+        object?[] SummaryBeamRow(string id, string label, double start, double end, double y)
+        {
+            var row = (object?[])summary.Rows[0].Clone();
+            row[0] = label; row[1] = id; row[2] = "Story1";
+            row[Array.IndexOf(BeamScheduleSummary.OutputHeaders, "I X (mm)")] = start;
+            row[Array.IndexOf(BeamScheduleSummary.OutputHeaders, "I Y (mm)")] = y;
+            row[Array.IndexOf(BeamScheduleSummary.OutputHeaders, "I Z (mm)")] = 0d;
+            row[Array.IndexOf(BeamScheduleSummary.OutputHeaders, "J X (mm)")] = end;
+            row[Array.IndexOf(BeamScheduleSummary.OutputHeaders, "J Y (mm)")] = y;
+            row[Array.IndexOf(BeamScheduleSummary.OutputHeaders, "J Z (mm)")] = 0d;
+            return row;
+        }
+        var auditSummary = BeamScheduleSummary.WithRevitMapping(
+            new SummaryTable(new[]
+            {
+                SummaryBeamRow("E-ANCHOR", "Anchor", 0, 1000, 0),
+                SummaryBeamRow("E-OFFSET", "Offset", 6000, 7000, 525),
+                SummaryBeamRow("E-EXTENSION", "Extension", 1010, 5010, 0)
+            }),
+            Data(Beam("R-ANCHOR", 0, 1000) with { Level = "1st Storey" },
+                Beam("R-OFFSET", 6000, 7000) with { Level = "1st Storey" },
+                Beam("R-EXTENSION", 2000, 4000) with { Level = "1st Storey" }),
+            RevitMappingOptions.Default with { ReviewLateral = 550, EndLimit = 100 });
+        int mappingStart = BeamScheduleSummary.OutputHeaders.Length;
+        var offsetSummaryRow = auditSummary.Rows.Single(row => Equals(row[1], "E-OFFSET"));
+        var reviewSummaryRow = auditSummary.Rows.Single(row => Equals(row[1], "E-EXTENSION"));
+        Check(Equals(offsetSummaryRow[mappingStart + 3], "Offset matched")
+            && Equals(offsetSummaryRow[mappingStart + 5], "Offset")
+            && Equals(reviewSummaryRow[mappingStart + 3], "REVIEW")
+            && reviewSummaryRow[mappingStart + 5] == null,
+            "Beam summary must label assigned offsets as matched and reserve REVIEW for visual-review candidates.");
         string plainFile = Path.Combine(directory, "off.xlsx"), mappedFile = Path.Combine(directory, "on.xlsx");
         DemandScheduleWriter.Write(plainFile, report, summary); DemandScheduleWriter.Write(mappedFile, report, mapped);
         using (var plain = ZipFile.OpenRead(plainFile))
@@ -514,7 +576,7 @@ internal static class RevitMappingTests
                 .Single(r => r.Elements(X + "c").ElementAtOrDefault(1)?.Value == name)
                 .Elements(X + "c").ElementAt(2).Value;
             Check(SettingValue("Endpoint / strict 3D axis tolerance (mm)") == "15"
-                && SettingValue("Mutual-nearest runner-up margin in both directions (mm)") == "30"
+                && SettingValue("Minimum second best clearance (mm)") == "30"
                 && SettingValue("Shared strict / review angle (degrees)") == "0.5"
                 && SettingValue("Shared review lateral offset (mm)") == "850"
                 && SettingValue("Minimum ETABS segment containment") == "0.9"
@@ -522,7 +584,7 @@ internal static class RevitMappingTests
                 && SettingValue("Review split vertical offset (mm)") == "100"
                 && SettingValue("Offset / chain vertical offset (mm)") == "750"
                 && SettingValue("One-to-one / chain outer-end limit (mm)") == "1500"
-                && SettingValue("Maximum ETABS split-group overhang (mm)") == "425",
+                && SettingValue("Maximum ETABS group outer extension: many-to-one (mm)") == "425",
                 "The written Excel workbook must report the selected settings.");
             var types = audit.Descendants(X + "row").Select(r => r.Elements(X + "c").FirstOrDefault()?.Value).ToArray();
             Check(types.Count(t => t == "Pass total") == 7 && types.Count(t => t == "Segment link") == 1
@@ -598,11 +660,12 @@ internal static class RevitMappingTests
                 .SingleOrDefault(c => new string(((string)c.Attribute("r")!).TakeWhile(char.IsAsciiLetter).ToArray())
                     == DemandScheduleWriter.ColumnName(column))?.Value;
             var chainRows = sheet.Descendants(X + "row").Where(r => Cell(r, 0) == "Segment link"
-                && Cell(r, 6) == "Chain-to-chain review").ToArray();
+                && Cell(r, 6) == "Chain-to-chain").ToArray();
             Check(chainRows.Length == 3 && chainRows.Select(r => Cell(r, 7)).Distinct().Count() == 1
                 && chainRows.Select(r => Cell(r, 3)).Distinct().Count() == 2
-                && chainRows.All(r => Cell(r, 8) == "REVIEW" && double.Parse(Cell(r, 16)!, CultureInfo.InvariantCulture) > 1),
-                "Chain link workbook rows must repeat references, use the same group ID and expose review/overlap measurements.");
+                && chainRows.All(r => Cell(r, 8) == "Chain-to-chain matched"
+                    && double.Parse(Cell(r, 16)!, CultureInfo.InvariantCulture) > 1),
+                "Chain link workbook rows must repeat references, use the same group ID and expose matched status and overlap measurements.");
             var finalTotal = sheet.Descendants(X + "row").Single(r => Cell(r, 0) == "Pass total" && Cell(r, 6) == "7");
             Check(Cell(finalTotal, 37) == "2" && Cell(finalTotal, 38) == "2" && Cell(finalTotal, 39) == "3"
                 && Math.Abs(double.Parse(Cell(finalTotal, 43)!, CultureInfo.InvariantCulture) - 50) < 1e-10,

@@ -4,6 +4,23 @@ using System.Xml.Linq;
 using BeamSchedulePlugin;
 using CSiAPIv1;
 
+if (args.Length == 2 && args[0] == "--plugin-entrypoint")
+{
+    var assembly = Assembly.LoadFrom(Path.GetFullPath(args[1]));
+    string typeName = assembly.GetName().Name + ".cPlugin";
+    var entryPoint = assembly.GetType(typeName)
+        ?? throw new InvalidOperationException($"Plugin entry point '{typeName}' was not found.");
+    var plugin = Activator.CreateInstance(entryPoint)
+        ?? throw new InvalidOperationException("Could not instantiate the plugin entry point.");
+    object?[] info = { "" };
+    if (!Equals(entryPoint.GetMethod("Info")!.Invoke(plugin, info), 0)
+        || info[0] is not string description || !description.StartsWith("RB Beam Schedule Automation:"))
+        throw new InvalidOperationException("The plugin Info method did not return the expected description.");
+    Check(typeof(cPluginContract).IsAssignableFrom(entryPoint), "Plugin entry point must implement the CSI contract.");
+    Console.WriteLine($"Plugin entry point created successfully: {typeName}");
+    return;
+}
+
 if (args.Length is 4 or 5 && args[0] == "--mapping-workbooks")
 {
     var options = RevitMappingOptions.Default;

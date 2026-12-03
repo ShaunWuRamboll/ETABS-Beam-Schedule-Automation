@@ -47,11 +47,11 @@ internal static class RevitMappingSheet
         Setting("Shared review lateral offset (mm)", options.ReviewLateral);
         Setting("Review split vertical offset (mm)", options.SplitVertical);
         Setting("Offset / chain vertical offset (mm)", options.ReviewVertical);
-        Setting("Mutual-nearest runner-up margin in both directions (mm)", options.RunnerUpMargin);
+        Setting("Minimum second best clearance (mm)", options.MinimumSecondBestClearance);
         Setting("One-to-one / chain outer-end limit (mm)", options.EndLimit);
         Setting("Minimum standard offset longer-span coverage", options.MinLongCoverage);
         Setting("Minimum end-extension shorter-span coverage", options.MinShortCoverage);
-        Setting("Maximum ETABS split-group overhang (mm)", options.SplitOverhang);
+        Setting("Maximum ETABS group outer extension: many-to-one (mm)", options.SplitOverhang);
         Setting("Chain segment link overlap must exceed (mm)", options.ChainLinkOverlap);
         void Warning(string text) => rows.Add(new object?[] { "Review warning", null, null, text });
         Warning("Geometric matching does not verify beam design, structural identity, reinforcement, or model freshness.");
@@ -75,13 +75,12 @@ internal static class RevitMappingSheet
             row[46] = mapping.Etabs.Count == 0 ? 0 : 100d * total.RunningEtabs / mapping.Etabs.Count;
             rows.Add(row);
         }
-        var ambiguitySources = mapping.Ambiguities.Where(a => a.Etabs != null).Select(a => a.Etabs!).ToHashSet();
-        var ambiguityTargets = mapping.Ambiguities.Where(a => a.Revit != null).Select(a => a.Revit!).ToHashSet();
         foreach (var link in mapping.Links)
         {
-            bool review = link.Review || mapping.HasCompetingTranslations || ambiguitySources.Contains(link.Etabs) || ambiguityTargets.Contains(link.Revit);
+            string passName = RevitMappingPasses.MappingSheetPassName(link);
+            string reviewFlag = RevitMappingPasses.MappingSheetMatchFlag(link);
             rows.Add(BeamRow("Segment link", link.Etabs, link.Revit, link.Status, link.Pass, link.GroupId,
-                review ? "REVIEW" : "Strict geometric match", link.Reversed, link.Measurements, link.PassName));
+                reviewFlag, link.Reversed, link.Measurements, passName));
         }
         var usedSources = mapping.Links.Select(l => l.Etabs).ToHashSet();
         var usedTargets = mapping.Links.Select(l => l.Revit).ToHashSet();

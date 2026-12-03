@@ -14,7 +14,7 @@ internal static class MappingReviewDeck
     private const int Width = 2304, Height = 1296;
     private const string Navy = "10253C", White = "FFFFFF", Cyan = "A5D6EB";
     private const string PanelTint = "F3F7FA", Border = "CCD8E3", Muted = "455E73";
-    private const string Green = "16755F", Gray = "526676", Magenta = "A51A77", ReviewTint = "F8EEF5";
+    private const string Green = "92D050", Gray = "526676", Magenta = "A51A77", ReviewTint = "F8EEF5";
 
     internal static void Write(Stream stream, MappingReview review)
     {
@@ -102,12 +102,11 @@ internal static class MappingReviewDeck
             (Heading: "REVIEW AND EXTENSION", Rows: new (string Label, string Value)[]
             {
                 ("Maximum offset / chain vertical offset", $"{Number(options.ReviewVertical)} mm"),
-                ("Mutual-nearest runner-up margin", $"{Number(options.RunnerUpMargin)} mm"),
+                ("Minimum second best clearance (mm)", Number(options.MinimumSecondBestClearance)),
                 ("Minimum standard longer-span coverage", Percent(options.MinLongCoverage)),
                 ("Minimum end-extension shorter-span coverage", Percent(options.MinShortCoverage)),
-                ("One-to-one / chain outer-end limit", $"{Number(options.EndLimit)} mm"),
-                ("ETABS split-group outer overhang", $"{Number(options.SplitOverhang)} mm"),
-                ("Chain segment overlap must exceed", $"{Number(options.ChainLinkOverlap)} mm")
+                ("Maximum one-to-one / many-to-many end extension limit", $"{Number(options.EndLimit)} mm"),
+                ("ETABS group outer extension: many-to-one", $"{Number(options.SplitOverhang)} mm")
             })
         };
         Panel("White background", 0, 0, Width, Height, White);
@@ -206,7 +205,7 @@ internal static class MappingReviewDeck
             foreach (var b in beams)
             {
                 var (x, y) = At(b.Midpoint + delta);
-                Text(x - 75, y - 15, 150, 13, b.DisplayName, Navy, 9, align: "ctr");
+                Text(x - 75, y - 15, 150, 13, b.DisplayName, matched.Contains(b) ? Green : Navy, 9, align: "ctr");
             }
             foreach (var b in beams)
             {

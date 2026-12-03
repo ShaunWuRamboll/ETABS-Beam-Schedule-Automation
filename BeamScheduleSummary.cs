@@ -66,6 +66,8 @@ internal static class BeamScheduleSummary
         var bySource = mapping.Links.GroupBy(p => p.Etabs.Reference, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
         var invalid = skipped.Select(b => b.Reference).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var visualReviewSources = mapping.VisualCandidates.Where(p => p.Etabs != null)
+            .Select(p => p.Etabs!.Reference).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var rows = summary.Rows.Select(row =>
         {
             string reference = (string)row[1]!;
@@ -74,12 +76,12 @@ internal static class BeamScheduleSummary
             string status = linked.Length > 0 ? string.Join("; ", linked.Select(p => p.Status).Distinct())
                 : invalid.Contains(reference) ? "Invalid ETABS geometry - skipped"
                 : mapping.Translation == null ? mapping.Alignment : ambiguous ? "Unmatched - ambiguous candidates" : "Unmatched";
-            bool review = mapping.HasCompetingTranslations || ambiguous || linked.Any(p => p.Review);
             object?[] extra = { status, linked.Length == 0 ? null : string.Join("\n", linked.Select(p => p.Revit.Reference).Distinct()),
                 linked.Length == 0 ? null : string.Join("\n", linked.Select(p => p.GroupId).Distinct()),
-                review ? "REVIEW" : linked.Length > 0 ? "Strict geometric match - engineering review still required" : null,
+                linked.Length > 0 ? string.Join("\n", linked.Select(RevitMappingPasses.MappingSheetMatchFlag).Distinct())
+                    : visualReviewSources.Contains(reference) ? "REVIEW" : null,
                 linked.Length == 0 ? null : string.Join("\n", linked.Select(p => $"{p.Revit.Reference} | Mark: {p.Revit.Mark ?? "(not provided)"}")),
-                linked.Length == 0 ? null : string.Join(", ", linked.Select(p => p.PassName).Distinct()),
+                linked.Length == 0 ? null : string.Join(", ", linked.Select(RevitMappingPasses.MappingSheetPassName).Distinct()),
                 linked.Select(p => p.Measurements.EndpointError).FirstOrDefault(v => v != null) };
             return row.Concat(extra).ToArray();
         }).ToArray();

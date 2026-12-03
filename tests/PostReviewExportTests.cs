@@ -17,13 +17,33 @@ internal static class PostReviewExportTests
         WriteReviewedWorkbook(source);
 
         var strict = PostReviewExport.Process(source, strictSummary, strictIfc, allowOneToManyTest: false);
-        Check(strict.AcceptedLinks == 2 && strict.SkippedConflicts == 1 && strict.IfcRows == 12
-            && strict.UnmatchedIfcRows == 5,
-            "Conflicting visual accepts must remain inactive outside test mode.");
+        Check(strict.AcceptedLinks == 3 && strict.ActiveLinks == 8 && strict.SkippedConflicts == 0
+            && strict.IfcRows == 12 && strict.UnmatchedIfcRows == 5,
+            "Distinct ETABS segments accepted for the same Revit beam must all activate in normal mode.");
         var test = PostReviewExport.Process(source, testSummary, testIfc, allowOneToManyTest: true);
         Check(test.AcceptedLinks == 3 && test.SkippedConflicts == 0 && test.ActiveLinks == 8
             && test.IfcRows == 12 && test.ConnectedTopPairs == 2 && test.UnmatchedIfcRows == 5,
             $"Test mode result was accepted={test.AcceptedLinks}, active={test.ActiveLinks}, conflicts={test.SkippedConflicts}, IFC={test.IfcRows}, connected={test.ConnectedTopPairs}.");
+        using (var sourceFile = File.OpenRead(source))
+        using (var sourceZip = new ZipArchive(sourceFile, ZipArchiveMode.Read))
+        using (var processedFile = File.OpenRead(testSummary))
+        using (var processedZip = new ZipArchive(processedFile, ZipArchiveMode.Read))
+        {
+            XNamespace packageRel = "http://schemas.openxmlformats.org/package/2006/relationships";
+            XNamespace contentTypes = "http://schemas.openxmlformats.org/package/2006/content-types";
+            XDocument Read(ZipArchive zip, string name)
+            {
+                using var stream = zip.GetEntry(name)!.Open();
+                return XDocument.Load(stream);
+            }
+            Check(sourceZip.GetEntry("xl/calcChain.xml") != null
+                && processedZip.GetEntry("xl/calcChain.xml") == null
+                && !Read(processedZip, "xl/_rels/workbook.xml.rels").Descendants(packageRel + "Relationship")
+                    .Any(relationship => ((string?)relationship.Attribute("Type"))?.EndsWith("/calcChain", StringComparison.Ordinal) == true)
+                && !Read(processedZip, "[Content_Types].xml").Descendants(contentTypes + "Override")
+                    .Any(part => (string?)part.Attribute("PartName") == "/xl/calcChain.xml"),
+                "Processed workbooks must omit the stale calculation chain and its package references.");
+        }
         string legacySource = Path.Combine(directory, "post-review-legacy-input.xlsx");
         WriteReviewedWorkbook(legacySource, legacyHeaders: true);
         var legacy = PostReviewExport.Process(legacySource, Path.Combine(directory, "post-review-legacy.xlsx"),
@@ -35,6 +55,15 @@ internal static class PostReviewExportTests
         var effective = ReadSheet(testSummary, "Effective Links");
         Check(effective.Single(row => row.GetValueOrDefault("Review ID") == "VR-002")["Active"] == "Yes",
             "Accepted one-to-many override was not activated.");
+        var strictEffective = ReadSheet(strictSummary, "Effective Links");
+        Check(new[] { "VR-001", "VR-002" }.All(id =>
+                strictEffective.Single(row => row.GetValueOrDefault("Review ID") == id)["Active"] == "Yes"),
+            "Accepted ETABS segments sharing one Revit ElementId must both be active outside test mode.");
+        var strictMapping = ReadSheet(strictSummary, "Revit mapping");
+        var sharedRevitLinks = strictMapping.Where(row => row["Record type"] == "Segment link"
+            && row["Revit ElementId"] == "R1").ToArray();
+        Check(sharedRevitLinks.Length == 2 && sharedRevitLinks.All(row => row["Mapping group ID"] == "VIS-R1"),
+            "Visual links sharing a Revit beam must be written as one mapping group.");
         var mapping = ReadSheet(testSummary, "Revit mapping");
         Check(mapping.Count(row => row["Record type"] == "Segment link") == 8,
             "Accepted visual candidates were not promoted in the mapping sheet.");
@@ -210,6 +239,7 @@ internal static class PostReviewExportTests
             new XElement(content + "Default", new XAttribute("Extension", "rels"), new XAttribute("ContentType", "application/vnd.openxmlformats-package.relationships+xml")),
             new XElement(content + "Default", new XAttribute("Extension", "xml"), new XAttribute("ContentType", "application/xml")),
             new XElement(content + "Override", new XAttribute("PartName", "/xl/workbook.xml"), new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")),
+            new XElement(content + "Override", new XAttribute("PartName", "/xl/calcChain.xml"), new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml")),
             sheets.Select((_, i) => new XElement(content + "Override", new XAttribute("PartName", $"/xl/worksheets/sheet{i + 1}.xml"),
                 new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"))))));
         WritePart("_rels/.rels", new XDocument(new XElement(packageRel + "Relationships",
@@ -224,7 +254,12 @@ internal static class PostReviewExportTests
         WritePart("xl/_rels/workbook.xml.rels", new XDocument(new XElement(packageRel + "Relationships",
             sheets.Select((_, i) => new XElement(packageRel + "Relationship", new XAttribute("Id", "rId" + (i + 1)),
                 new XAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"),
-                new XAttribute("Target", "worksheets/sheet" + (i + 1) + ".xml"))))));
+                new XAttribute("Target", "worksheets/sheet" + (i + 1) + ".xml"))),
+            new XElement(packageRel + "Relationship", new XAttribute("Id", "rId" + (sheets.Count + 1)),
+                new XAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/calcChain"),
+                new XAttribute("Target", "calcChain.xml")))));
+        WritePart("xl/calcChain.xml", new XDocument(new XElement(X + "calcChain",
+            new XElement(X + "c", new XAttribute("r", "A1"), new XAttribute("i", "1")))));
         for (int i = 0; i < sheets.Count; i++)
         {
             var sheet = sheets[i];
