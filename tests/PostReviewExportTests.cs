@@ -50,7 +50,7 @@ internal static class PostReviewExportTests
             Path.Combine(directory, "post-review-legacy-ifc.xlsx"), allowOneToManyTest: true);
         Check(legacy.AcceptedLinks == test.AcceptedLinks && legacy.IfcRows == test.IfcRows
             && legacy.ConnectedTopPairs == test.ConnectedTopPairs,
-            "Previously generated workbooks with Revit display name must remain processable.");
+            "Previously generated workbooks with older display and endpoint headers must remain processable.");
 
         var effective = ReadSheet(testSummary, "Effective Links");
         Check(effective.Single(row => row.GetValueOrDefault("Review ID") == "VR-002")["Active"] == "Yes",
@@ -64,6 +64,25 @@ internal static class PostReviewExportTests
             && row["Revit ElementId"] == "R1").ToArray();
         Check(sharedRevitLinks.Length == 2 && sharedRevitLinks.All(row => row["Mapping group ID"] == "VIS-R1"),
             "Visual links sharing a Revit beam must be written as one mapping group.");
+        Check(strictMapping.Any(row => row["Record type"] == "Ambiguous candidate"
+                && row["ETABS Unique ID / setting"] == "E1" && row["Revit ElementId"] == "R1")
+            && !strictMapping.Any(row => row["Record type"] == "Unmatched ETABS" && row["ETABS Unique ID / setting"] == "E1")
+            && !strictMapping.Any(row => row["Record type"] == "Unmatched Revit" && row["Revit ElementId"] == "R1"),
+            "Accepting an ambiguous pair must preserve its audit and resolve both unmatched records.");
+        Check(strictMapping.Single(row => row["Record type"] == "Segment link"
+                && row["ETABS Unique ID / setting"] == "E1")["Axis offset (mm)"] == "125"
+            && ReadSheet(strictSummary, "Beam summary").Single(row => row["Unique ID"] == "E1")["Mapping group ID"] == "VIS-R1",
+            "The accepted link must retain its audit measurements and update the summary group.");
+        string conflictSource = Path.Combine(directory, "post-review-conflict-input.xlsx");
+        string conflictOutput = Path.Combine(directory, "post-review-conflict.xlsx");
+        WriteReviewedWorkbook(conflictSource, competingAccepts: true);
+        var conflict = PostReviewExport.Process(conflictSource, conflictOutput,
+            Path.Combine(directory, "post-review-conflict-ifc.xlsx"), allowOneToManyTest: false);
+        var conflictLinks = ReadSheet(conflictOutput, "Effective Links");
+        Check(conflict.SkippedConflicts == 2 && conflict.AcceptedLinks == 2
+            && new[] { "VR-001", "VR-004" }.All(id =>
+                conflictLinks.Single(row => row.GetValueOrDefault("Review ID") == id)["Active"] == "No"),
+            "Competing accepted candidates for one ETABS beam must both remain inactive.");
         var mapping = ReadSheet(testSummary, "Revit mapping");
         Check(mapping.Count(row => row["Record type"] == "Segment link") == 8,
             "Accepted visual candidates were not promoted in the mapping sheet.");
@@ -136,7 +155,7 @@ internal static class PostReviewExportTests
         }), "Generated IFC workbook does not have the shared BIMster schema.");
     }
 
-    private static void WriteReviewedWorkbook(string path, bool legacyHeaders = false)
+    private static void WriteReviewedWorkbook(string path, bool legacyHeaders = false, bool competingAccepts = false)
     {
         string[] summaryHeaders =
         {
@@ -145,7 +164,7 @@ internal static class PostReviewExportTests
             "J top reinforcement proposal / input", "I bottom reinforcement proposal / input",
             "Middle bottom reinforcement proposal / input", "J bottom reinforcement proposal / input",
             "Revit mapping status", "Linked Revit references", "Mapping group ID", "Mapping review flag",
-            "Linked Revit Marks", "Mapping pass", "Max endpoint error (mm)",
+            "Linked Revit Marks", "Mapping pass", legacyHeaders ? "Max endpoint error (mm)" : "Max endpoint difference (mm)",
             "I shear reinforcement proposal / input", "Middle shear reinforcement proposal / input",
             "J shear reinforcement proposal / input", "I shear provided area (mm2/m)",
             "Middle shear provided area (mm2/m)", "J shear provided area (mm2/m)"
@@ -165,11 +184,13 @@ internal static class PostReviewExportTests
         {
             "Record type", "ETABS Unique ID / setting", "ETABS label", "Revit reference / value",
             "Revit Excel row", "Status / reason", "Match pass", "Mapping group ID", "Review flag",
-            "Revit Mark", "Endpoints reversed", "ETABS Story", "Revit Level", "Revit ElementId"
+            "Revit Mark", "Endpoints reversed", "ETABS Story", "Revit Level", "Revit ElementId", "Axis offset (mm)"
         };
         object?[][] mappingRows =
         {
-            new object?[] { "Ambiguous candidate", "E1", "B1", "Element ID R1", 2d, "Candidate", "Review", null, "REVIEW", "1B1a", null, "Story1", "1st Storey", "R1" },
+            new object?[] { "Unmatched ETABS", "E1", "B1", null, null, "No accepted assignment", null, null, null, null, null, "Story1", null, null },
+            new object?[] { "Unmatched Revit", null, null, "Element ID R1", 2d, "No accepted assignment", null, null, null, "1B1a", null, null, "1st Storey", "R1" },
+            new object?[] { "Ambiguous candidate", "E1", "B1", "Element ID R1", 2d, "Candidate", "Review", null, "REVIEW", "1B1a", null, "Story1", "1st Storey", "R1", 125d },
             new object?[] { "Ambiguous candidate", "E2", "B2", "Element ID R1", 2d, "Candidate", "Review", null, "REVIEW", "1B1a", null, "Story1", "1st Storey", "R1" },
             new object?[] { "Ambiguous candidate", "E3", "B3", "Element ID R2", 3d, "Candidate", "Review", null, "REVIEW", "1B1b", null, "Story1", "1st Storey", "R2" },
             new object?[] { "Segment link", "E4", "B4", "Element ID R3", 4d, "Matched", "Endpoint", "M4", "", "SC7B1", "No", "Story1", "1st Storey", "R3" },
@@ -211,6 +232,11 @@ internal static class PostReviewExportTests
             new object?[] { null, "E7", "B7", "R6", "1B10", "RUN", null, "Matched", "Yes", "1st Storey", null },
             new object?[] { null, "E8", "B8", "R7", "1B10a", "RUN", null, "Matched", "Yes", "1st Storey", null }
         };
+        if (competingAccepts)
+        {
+            visualRows = visualRows.Append(new object?[] { "VR-004", "1st Storey", "E1", "B1", "R2", "1B1b", "RUN", "Accept", "Current" }).ToArray();
+            effectiveRows = effectiveRows.Append(new object?[] { "VR-004", "E1", "B1", "R2", "1B1b", "RUN", "Accept", "Pending", "No", "1st Storey", null }).ToArray();
+        }
         WriteWorkbook(path, new[]
         {
             ("Beam summary", summaryHeaders, summaryRows),

@@ -7,6 +7,7 @@ internal static class BeamScheduleFormTests
 {
     internal static void Run()
     {
+        CheckMappingExportDescription();
         Exception? failure = null;
         var thread = new Thread(() =>
         {
@@ -41,6 +42,49 @@ internal static class BeamScheduleFormTests
             throw new InvalidOperationException("Export progress UI test timed out.");
         if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         Console.WriteLine("Export progress UI tests passed.");
+    }
+
+    private static void CheckMappingExportDescription()
+    {
+        var e1 = new MappingBeam("E1", new(0, 0, 0), new(100, 0, 0), Level: "Story1");
+        var e2 = e1 with { Reference = "E2" };
+        var r1 = e1 with { Reference = "R1", Level = "1st Storey" };
+        var r2 = r1 with { Reference = "R2" };
+        var r3 = r1 with { Reference = "R3", Level = "2nd Storey" };
+        var revit = new RevitScheduleData("revit.xlsx", new[] { r1, r2, r3 },
+            new[] { new SkippedMappingBeam("R4", 4, "Coincident or invalid endpoints") });
+        var mapping = new RevitMappingResult(revit, new[] { e1, e2 }, Array.Empty<SkippedMappingBeam>(),
+            default(BeamPoint), Array.Empty<BeamMappingPair>(), Array.Empty<TranslationScore>())
+        {
+            Links = new[]
+            {
+                new MappingLink(e1, r1, 7, "M1", false, new()),
+                new MappingLink(e1, r2, 7, "M1", false, new())
+            },
+            VisualCandidates = new[]
+            {
+                new MappingAmbiguity(5, e2, r1, "Review", new()),
+                new MappingAmbiguity(5, e2, r3, "Review", new())
+            }
+        };
+        string all = BeamScheduleForm.MappingExportDescription(mapping, "review.pptx");
+        Check(all.Contains("Matched: 1 ETABS / 2 Revit beams.")
+            && all.Contains("Unmatched: 1 ETABS / 1 Revit beams.")
+            && all.Contains("Assigned segment links: 2 (not distinct beams).")
+            && all.Contains("Visual review: 2 candidate pairs requiring a manual decision.")
+            && all.Contains("Skipped: 1 row (ETABS 0, Revit 1).")
+            && all.Contains("Revit: 1 - Coincident or invalid endpoints")
+            && all.Contains("Review deck: review.pptx"),
+            "The completion message must distinguish beam counts, links, candidates and skipped reasons.");
+        string filtered = BeamScheduleForm.MappingExportDescription(mapping, "review.pptx", "1st Storey");
+        Check(filtered.Contains("Visual review: 1 candidate pair requiring a manual decision in the selected level.")
+            && filtered.Contains("Unmatched: 1 ETABS / 1 Revit beams."),
+            "The review count must follow the deck level filter while mapping counts remain full-model.");
+        string noSkipped = BeamScheduleForm.MappingExportDescription(mapping with
+        {
+            Revit = revit with { Skipped = Array.Empty<SkippedMappingBeam>() }
+        }, "review.pptx");
+        Check(noSkipped.Contains("Skipped: 0 rows."), "Exports without skipped rows must report zero.");
     }
 
     private static void CheckZoneAlignment(BeamScheduleForm form)

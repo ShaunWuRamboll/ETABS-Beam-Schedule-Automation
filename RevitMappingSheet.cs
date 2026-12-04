@@ -4,7 +4,7 @@ internal static class RevitMappingSheet
 {
     internal static readonly string[] Headers = { "Record type", "ETABS Unique ID / setting", "ETABS label", "Revit reference / value",
         "Revit Excel row", "Status / reason", "Match pass", "Mapping group ID", "Review flag", "Revit Mark", "Endpoints reversed",
-        "Max endpoint error (mm)", "Angle (degrees)", "Axis offset (mm)", "Lateral offset (mm)", "Vertical offset (mm)",
+        "Max endpoint difference (mm)", "Angle (degrees)", "Axis offset (mm)", "Lateral offset (mm)", "Vertical offset (mm)",
         "Projected segment overlap (mm)", "Longer-span coverage", "Shorter-span coverage", "Group Revit coverage",
         "Start difference / overhang (mm)", "End difference / overhang (mm)", "Maximum 3D join (mm)",
         "Maximum projected gap / join (mm)", "Maximum projected overlap (mm)",

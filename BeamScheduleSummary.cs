@@ -36,7 +36,7 @@ internal static class BeamScheduleSummary
     internal static readonly string[] OutputHeaders = CreateOutputHeaders();
     internal static readonly string[] MappingHeaders =
         { "Revit mapping status", "Linked Revit references", "Mapping group ID", "Mapping review flag",
-            "Linked Revit Marks", "Mapping pass", "Max endpoint error (mm)" };
+            "Linked Revit Marks", "Mapping pass", "Max endpoint difference (mm)" };
     private const int DemandStart = 29;
 
     internal static SummaryTable WithRevitMapping(SummaryTable summary, RevitScheduleData revit, RevitMappingOptions? options = null,

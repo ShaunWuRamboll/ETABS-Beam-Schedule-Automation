@@ -1,7 +1,7 @@
 namespace BeamSchedulePlugin;
 
 internal sealed record VisualReviewPair(string Id, string Level, int Slide, MappingBeam Etabs, MappingBeam Revit,
-    MappingMeasurements Metrics, string Reason);
+    MappingMeasurements Metrics, string Reason, int Pass);
 internal sealed record MappingReviewLevel(string Name, IReadOnlyList<MappingBeam> Revit, IReadOnlyList<MappingBeam> Etabs);
 
 internal sealed class MappingReview
@@ -44,7 +44,7 @@ internal sealed class MappingReview
             .Where(a => slides.ContainsKey(Name(a.Revit!.Level)))
             .OrderBy(a => slides[Name(a.Revit!.Level)])
             .Select((a, i) => new VisualReviewPair($"VR-{i + 1:D3}", Name(a.Revit!.Level), slides[Name(a.Revit.Level)],
-                a.Etabs!, a.Revit, a.Measurements!, a.Reason)).ToArray();
+                a.Etabs!, a.Revit, a.Measurements!, a.Reason, a.Pass)).ToArray();
     }
 
     private static string Name(string? level) => string.IsNullOrWhiteSpace(level) ? "(No source level)" : level.Trim();
@@ -55,7 +55,8 @@ internal static class MappingDecisionSheets
     internal static readonly string[] VisualHeaders = { "Review ID", "Level", "ETABS Unique ID",
         "ETABS display name", "Revit ElementId", "Revit mark name", "Longer-span coverage",
         "Shorter-span coverage", "Angle (degrees)", "Lateral (mm)", "Vertical (mm)", "Start difference (mm)",
-        "End difference (mm)", "Reason not auto-assigned", "Mapping run ID", "Decision", "Reviewer", "Notes", "Decision check" };
+        "End difference (mm)", "Reason not auto-assigned", "Mapping run ID", "Decision", "Reviewer", "Notes", "Decision check",
+        "Candidate pass" };
     internal static readonly string[] EffectiveHeaders = { "Review ID", "Level", "ETABS Unique ID", "ETABS display name",
         "Revit ElementId", "Revit mark name", "Mapping run ID", "Automatic pass", "Automatic group", "Baseline",
         "Decision state", "Effective status", "Active", "ETABS Story", "Revit Level", "Review provenance" };
@@ -98,7 +99,8 @@ internal static class MappingDecisionSheets
             visual.Add(new object?[] { pair.Id, pair.Level, pair.Etabs.StableId, pair.Etabs.DisplayName,
                 pair.Revit.StableId, pair.Revit.DisplayName, m.LongerCoverage, m.ShorterCoverage, m.Angle,
                 m.Lateral, m.Vertical, m.StartDifference, m.EndDifference, pair.Reason, mapping.RunId, null, null, null,
-                new SpreadsheetFormula($"IF(COUNTIFS({visualKeys})=1,\"Current\",\"Stale decision key\")", "Current") });
+                new SpreadsheetFormula($"IF(COUNTIFS({visualKeys})=1,\"Current\",\"Stale decision key\")", "Current"),
+                RevitMappingPasses.PassNames[pair.Pass - 1] });
             effective.Add(new object?[] { pair.Id, pair.Level, pair.Etabs.StableId, pair.Etabs.DisplayName, pair.Revit.StableId,
                 pair.Revit.DisplayName, mapping.RunId, null, null, "Visual candidate",
                 new SpreadsheetFormula(state, "Pending"), new SpreadsheetFormula(status, "Pending"),

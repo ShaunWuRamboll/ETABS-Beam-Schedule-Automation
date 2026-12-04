@@ -340,12 +340,12 @@ internal sealed class BeamScheduleForm : Form
                 });
                 return (report, summary, deck);
             });
-            MessageBox.Show(this, $"Exported {report.BeamCount} beams and {report.StationCount} design stations."
-                + (summary?.Mapping is { } mapping ? $"\nRevit: {mapping.Alignment}; {mapping.Pairs.Count} pairs; "
-                    + $"{mapping.Links.Count} assigned segment links across seven passes."
-                    + $"\nMatched: {mapping.MappedEtabsCount} ETABS / {mapping.MappedRevitCount} Revit beams; "
-                    + $"{mapping.SkippedEtabs.Count + mapping.Revit.Skipped.Count} rows skipped."
-                    + $"\nReview deck: {deck}" : "")
+            MessageBox.Show(this, $"Exported {report.BeamCount} ETABS beams and {report.StationCount} design stations."
+                + (summary?.Mapping is { } mapping
+                    ? "\n\n" + MappingExportDescription(mapping,
+                        deck ?? throw new InvalidOperationException("The mapping review deck was not created."),
+                        selectedStory == null ? null : DisplayLevelFilter(mapping, selectedStory))
+                    : "")
                 + "\nThe schedule is a draft and requires engineering review.",
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
@@ -398,6 +398,30 @@ internal sealed class BeamScheduleForm : Form
         return story;
     }
 
+    internal static string MappingExportDescription(RevitMappingResult mapping, string deck, string? levelFilter = null)
+    {
+        int visualCandidates = new MappingReview(mapping, levelFilter).Pairs.Count;
+        var reasons = mapping.SkippedEtabs.Select(beam => (Source: "ETABS", beam.Reason))
+            .Concat(mapping.Revit.Skipped.Select(beam => (Source: "Revit", beam.Reason)))
+            .GroupBy(item => (item.Source, item.Reason))
+            .Select(group => $"{group.Key.Source}: {group.Count()} - {group.Key.Reason}")
+            .ToArray();
+        int skipped = mapping.SkippedEtabs.Count + mapping.Revit.Skipped.Count;
+        string skippedDescription = skipped == 0 ? "Skipped: 0 rows."
+            : $"Skipped: {skipped} {(skipped == 1 ? "row" : "rows")} (ETABS {mapping.SkippedEtabs.Count}, Revit {mapping.Revit.Skipped.Count})."
+                + "\n" + string.Join("\n", reasons.Take(5).Select(reason => "  " + reason))
+                + (reasons.Length > 5 ? $"\n  {reasons.Length - 5} more reason(s); see Revit mapping." : "");
+        return $"Revit mapping (full model): {mapping.Alignment}."
+            + $"\nMatched: {mapping.MappedEtabsCount} ETABS / {mapping.MappedRevitCount} Revit beams."
+            + $"\nUnmatched: {mapping.Etabs.Count - mapping.MappedEtabsCount} ETABS / "
+            + $"{mapping.Revit.Beams.Count - mapping.MappedRevitCount} Revit beams."
+            + $"\nAssigned segment links: {mapping.Links.Count} (not distinct beams)."
+            + $"\nVisual review: {visualCandidates} candidate {(visualCandidates == 1 ? "pair" : "pairs")} requiring a manual decision"
+            + (levelFilter == null ? "." : " in the selected level.")
+            + "\n" + skippedDescription
+            + $"\nReview deck: {deck}";
+    }
+
     private bool BrowseRevitWorkbook()
     {
         using var picker = new OpenFileDialog
@@ -433,9 +457,8 @@ internal sealed class BeamScheduleForm : Form
                     new SummaryTable(Array.Empty<object?[]>(), mapping)));
                 return (mapping, deck);
             });
-            MessageBox.Show(this, $"{mapping.Alignment}; {mapping.Links.Count} assigned links."
-                + $"\n{mapping.SkippedEtabs.Count + mapping.Revit.Skipped.Count} rows skipped."
-                + $"\nReview deck: {deck}\nSee 'Revit mapping' for the run audit.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, MappingExportDescription(mapping, deck)
+                + "\nSee 'Revit mapping' for the run audit.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
@@ -469,7 +492,7 @@ internal sealed class BeamScheduleForm : Form
         using var summaryDialog = new SaveFileDialog
         {
             Title = "Save processed ETABS workbook",
-            FileName = Path.GetFileNameWithoutExtension(reviewedWorkbook.Text) + " - BIMster processed.xlsx",
+            FileName = Path.GetFileNameWithoutExtension(reviewedWorkbook.Text) + " - processed.xlsx",
             Filter = "Excel workbook (*.xlsx)|*.xlsx",
             DefaultExt = "xlsx",
             AddExtension = true,

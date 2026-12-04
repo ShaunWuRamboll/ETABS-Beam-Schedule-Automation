@@ -178,7 +178,17 @@ internal static class PostReviewExport
             .Where(row => effective.Get(row, "Review ID").Length > 0)
             .ToDictionary(row => effective.Get(row, "Review ID"), StringComparer.OrdinalIgnoreCase);
         var cellUpdates = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        var mappingCellCopies = new Dictionary<string, string>();
         var acceptedPairs = reviewPairs.Where(pair => pair.Decision.Equals("Accept", StringComparison.OrdinalIgnoreCase)).ToArray();
+        bool IsCurrent(ReviewedPair pair, SheetRow effectiveRow) =>
+            (pair.Check.Length == 0 || pair.Check.Equals("Current", StringComparison.OrdinalIgnoreCase))
+            && effective.Get(effectiveRow, "Mapping run ID").Equals(pair.RunId, StringComparison.OrdinalIgnoreCase)
+            && effective.Get(effectiveRow, "ETABS Unique ID").Equals(pair.EtabsId, StringComparison.OrdinalIgnoreCase)
+            && effective.Get(effectiveRow, "Revit ElementId").Equals(pair.RevitId, StringComparison.OrdinalIgnoreCase);
+        var competingAccepts = acceptedPairs.Where(pair => effectiveRows.TryGetValue(pair.ReviewId, out var row)
+                && IsCurrent(pair, row))
+            .GroupBy(pair => pair.EtabsId, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var linkPairs = new HashSet<(string Etabs, string Revit)>();
         var activeLinks = new List<ActiveLink>();
 
@@ -197,11 +207,7 @@ internal static class PostReviewExport
         {
             if (!effectiveRows.TryGetValue(pair.ReviewId, out var effectiveRow))
                 throw new InvalidDataException($"Visual Review {pair.ReviewId} has no matching Effective Links row.");
-            bool current = pair.Check.Length == 0 || pair.Check.Equals("Current", StringComparison.OrdinalIgnoreCase);
-            current &= effective.Get(effectiveRow, "Mapping run ID").Equals(pair.RunId, StringComparison.OrdinalIgnoreCase)
-                && effective.Get(effectiveRow, "ETABS Unique ID").Equals(pair.EtabsId, StringComparison.OrdinalIgnoreCase)
-                && effective.Get(effectiveRow, "Revit ElementId").Equals(pair.RevitId, StringComparison.OrdinalIgnoreCase);
-            if (!current)
+            if (!IsCurrent(pair, effectiveRow))
             {
                 Set(effective, cellUpdates, effectiveRow, "Decision state", "Stale / missing");
                 Set(effective, cellUpdates, effectiveRow, "Effective status", "Stale decision");
@@ -218,8 +224,8 @@ internal static class PostReviewExport
             }
             if (!pair.Decision.Equals("Accept", StringComparison.OrdinalIgnoreCase)) continue;
 
-            bool conflict = !allowOneToManyTest && activeLinks.Any(link =>
-                link.EtabsId.Equals(pair.EtabsId, StringComparison.OrdinalIgnoreCase));
+            bool conflict = !allowOneToManyTest && (competingAccepts.Contains(pair.EtabsId) || activeLinks.Any(link =>
+                link.EtabsId.Equals(pair.EtabsId, StringComparison.OrdinalIgnoreCase)));
             bool active = !conflict;
             if (conflict) skippedConflicts++;
             else
@@ -241,8 +247,10 @@ internal static class PostReviewExport
             acceptedToMap.Add((pair, active));
         }
 
+        var updatedMappingRows = new HashSet<int>();
         foreach (var pair in acceptedToMap.Where(item => item.Active))
-            UpdateMappingLink(mapping, mappingRows, mappingByPair, cellUpdates, pair.Pair, allowOneToManyTest);
+            UpdateMappingLink(mapping, mappingRows, mappingByPair, cellUpdates, mappingCellCopies,
+                pair.Pair, allowOneToManyTest, updatedMappingRows);
 
         var actualLinks = new List<ActiveLink>();
         var decisionIds = reviewPairs.Select(pair => pair.ReviewId).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -283,6 +291,7 @@ internal static class PostReviewExport
                 Set(summary, cellUpdates, row, "Revit mapping status", allowOneToManyTest
                     ? "Visual override (test one-to-many)" : "Visual override");
                 Set(summary, cellUpdates, row, "Linked Revit references", "Element ID " + acceptedPair.RevitId);
+                Set(summary, cellUpdates, row, "Mapping group ID", "VIS-" + acceptedPair.RevitId);
                 Set(summary, cellUpdates, row, "Mapping review flag", allowOneToManyTest ? "ACCEPTED (TEST)" : "ACCEPTED (VISUAL REVIEW)");
                 Set(summary, cellUpdates, row, "Mapping pass", "Visual Review");
             }
@@ -312,7 +321,7 @@ internal static class PostReviewExport
                 [summary.Name] = summaryUpdates,
                 [mapping.Name] = mappingUpdates,
                 [effective.Name] = effectiveUpdates
-            });
+            }, mapping.Name, mappingCellCopies);
             WriteIfcWorkbook(ifcTemp, ifcRecords, unmatchedIds);
             File.Move(processedTemp, processedPath, true);
             File.Move(ifcTemp, ifcPath, true);
@@ -415,15 +424,32 @@ internal static class PostReviewExport
 
     private static void UpdateMappingLink(SheetTable mapping, IReadOnlyList<SheetRow> rows,
         IReadOnlyDictionary<(string Etabs, string Revit), List<SheetRow>> index,
-        Dictionary<string, Dictionary<string, string>> updates, ReviewedPair pair, bool testOneToMany)
+        Dictionary<string, Dictionary<string, string>> updates, Dictionary<string, string> cellCopies,
+        ReviewedPair pair, bool testOneToMany, HashSet<int> updatedRows)
     {
         var candidates = index.GetValueOrDefault((pair.EtabsId, pair.RevitId)) ?? new List<SheetRow>();
-        var target = candidates.FirstOrDefault(row => mapping.Get(row, "Record type") == "Ambiguous candidate")
-            ?? candidates.FirstOrDefault(row => mapping.Get(row, "Record type") == "Segment link");
-        target ??= rows.FirstOrDefault(row => mapping.Get(row, "Record type") == "Unmatched ETABS"
-            && mapping.Get(row, "ETABS Unique ID / setting").Equals(pair.EtabsId, StringComparison.OrdinalIgnoreCase));
+        var target = rows.FirstOrDefault(row => !updatedRows.Contains(row.Number) && mapping.Get(row, "Record type") == "Unmatched ETABS"
+            && mapping.Get(row, "ETABS Unique ID / setting").Equals(pair.EtabsId, StringComparison.OrdinalIgnoreCase))
+            ?? candidates.FirstOrDefault(row => !updatedRows.Contains(row.Number) && mapping.Get(row, "Record type") == "Ambiguous candidate")
+            ?? candidates.FirstOrDefault(row => !updatedRows.Contains(row.Number) && mapping.Get(row, "Record type") == "Segment link");
         if (target == null)
             throw new InvalidDataException($"Could not update Revit mapping for accepted ETABS ID {pair.EtabsId}.");
+        updatedRows.Add(target.Number);
+        var audit = candidates.FirstOrDefault(row => mapping.Get(row, "Record type") == "Ambiguous candidate");
+        if (audit != null && audit != target)
+        {
+            string[] copiedHeaders = { "Revit Excel row", "Endpoints reversed", "Max endpoint difference (mm)",
+                "Max endpoint error (mm)", "Angle (degrees)", "Axis offset (mm)", "Lateral offset (mm)",
+                "Vertical offset (mm)", "Projected segment overlap (mm)", "Longer-span coverage",
+                "Shorter-span coverage", "Group Revit coverage", "Start difference / overhang (mm)",
+                "End difference / overhang (mm)", "Maximum 3D join (mm)", "Maximum projected gap / join (mm)",
+                "Maximum projected overlap (mm)", "Revit StartX_mm", "Revit StartY_mm", "Revit StartZ_mm",
+                "Revit EndX_mm", "Revit EndY_mm", "Revit EndZ_mm" };
+            foreach (string header in copiedHeaders)
+                if (mapping.Headers.TryGetValue(header, out int column) && audit.Cells.TryGetValue(column, out string? value)
+                    && value.Length > 0)
+                    cellCopies[CellAddress(column, target.Number)] = CellAddress(column, audit.Number);
+        }
         string group = "VIS-" + pair.RevitId;
         Set(mapping, updates, target, "Record type", "Segment link");
         Set(mapping, updates, target, "Revit reference / value", "Element ID " + pair.RevitId);
@@ -434,6 +460,12 @@ internal static class PostReviewExport
         Set(mapping, updates, target, "Revit Mark", pair.Mark);
         Set(mapping, updates, target, "Revit Level", pair.Level);
         Set(mapping, updates, target, "Revit ElementId", pair.RevitId);
+        foreach (var unmatched in rows.Where(row => mapping.Get(row, "Record type") == "Unmatched Revit"
+                     && mapping.Get(row, "Revit ElementId").Equals(pair.RevitId, StringComparison.OrdinalIgnoreCase)))
+        {
+            Set(mapping, updates, unmatched, "Record type", "Resolved Revit");
+            Set(mapping, updates, unmatched, "Status / reason", "Assigned via Visual Review");
+        }
     }
 
     private static string MappingMark(SheetTable sheet, IReadOnlyDictionary<(string Etabs, string Revit), List<SheetRow>> index,
@@ -816,7 +848,8 @@ internal static class PostReviewExport
     }
 
     private static void PatchWorkbook(string sourcePath, string outputPath,
-        IReadOnlyDictionary<string, Dictionary<string, string>> updates)
+        IReadOnlyDictionary<string, Dictionary<string, string>> updates,
+        string copySheet, IReadOnlyDictionary<string, string> cellCopies)
     {
         var sheetPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var source = XlsxBook.Read(sourcePath);
@@ -828,11 +861,35 @@ internal static class PostReviewExport
             string part = sheetPaths[update.Key];
             patches[part] = document =>
             {
+                if (update.Key.Equals(copySheet, StringComparison.OrdinalIgnoreCase))
+                    foreach (var copy in cellCopies)
+                        CopyCell(document, copy.Value, copy.Key);
                 foreach (var cell in update.Value)
                     SetInlineCell(document, cell.Key, cell.Value);
             };
         }
+
         CopyPackage(sourcePath, outputPath, patches);
+    }
+
+    private static void CopyCell(XDocument worksheet, string sourceAddress, string targetAddress)
+    {
+        var sheetData = worksheet.Descendants(X + "sheetData").Single();
+        XElement Row(string address) => sheetData.Elements(X + "row")
+            .Single(row => (int?)row.Attribute("r") == RowIndex(address));
+        var source = Row(sourceAddress).Elements(X + "c")
+            .Single(cell => (string?)cell.Attribute("r") == sourceAddress);
+        var targetRow = Row(targetAddress);
+        var replacement = new XElement(source);
+        replacement.SetAttributeValue("r", targetAddress);
+        var existing = targetRow.Elements(X + "c").SingleOrDefault(cell => (string?)cell.Attribute("r") == targetAddress);
+        if (existing != null) existing.ReplaceWith(replacement);
+        else
+        {
+            var next = targetRow.Elements(X + "c").FirstOrDefault(cell =>
+                ColumnIndex((string)cell.Attribute("r")!) > ColumnIndex(targetAddress));
+            if (next == null) targetRow.Add(replacement); else next.AddBeforeSelf(replacement);
+        }
     }
 
     private static void CopyPackage(string sourcePath, string outputPath,

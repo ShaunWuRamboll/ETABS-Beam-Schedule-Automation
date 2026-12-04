@@ -302,7 +302,10 @@ internal static class RevitMappingPasses
             .Select(c => new MappingAmbiguity(5, mapping.Etabs[c.Source], mapping.Revit.Beams[c.Target],
                 WithinAutomaticEndLimit(c) ? extensionRejections[(c.Source, c.Target)]
                     : FormattableString.Invariant($"Projected end differences ({c.Metrics.StartDifference:0.00} / {c.Metrics.EndDifference:0.00} mm) exceed the {EndLimit:R} mm automatic limit."),
-                c.Metrics)).ToArray();
+                c.Metrics)).ToList();
+        visual.AddRange(ambiguous.Where(a => a.Pass == 3 && a.Etabs != null && a.Revit != null
+            && !usedSources.Contains(sourceIndex[a.Etabs]) && !usedTargets.Contains(targetIndex[a.Revit])
+            && MappingLevels.SameLevel(a.Etabs.Level, a.Revit.Level)));
         return mapping with { Links = links, Ambiguities = mapping.Ambiguities.Concat(ambiguous).Distinct().ToArray(),
             PassTotals = totals, VisualCandidates = visual };
     }

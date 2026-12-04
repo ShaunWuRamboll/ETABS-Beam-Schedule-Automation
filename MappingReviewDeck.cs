@@ -194,12 +194,14 @@ internal static class MappingReviewDeck
             }
             (double X, double Y) At(BeamPoint p) => (left + (panelWidth - (maxX - minX) * scale) / 2 + (p.X - minX) * scale,
                 (panelTop + panelHeaderHeight + panelBottom - (maxY - minY) * scale) / 2 + (maxY - p.Y) * scale);
-            foreach (var b in beams.OrderBy(matched.Contains))
+            foreach (var b in beams.OrderBy(b => markers.Contains(b) ? 2 : matched.Contains(b) ? 1 : 0))
             {
                 var (x1, y1) = At(b.Start + delta); var (x2, y2) = At(b.End + delta);
                 bool isMatched = matched.Contains(b);
+                bool isReview = markers.Contains(b);
                 shapes.Add(Shape(++id, b.DisplayName, Math.Min(x1, x2), Math.Min(y1, y2),
-                    Math.Abs(x2 - x1), Math.Abs(y2 - y1), "line", null, Stroke(isMatched ? Green : Gray, isMatched ? 1.8 : 1.2),
+                    Math.Abs(x2 - x1), Math.Abs(y2 - y1), "line", null,
+                    Stroke(isReview ? Magenta : isMatched ? Green : Gray, isReview || isMatched ? 1.8 : 1.2),
                     flip: (x2 - x1) * (y2 - y1) < 0));
             }
             foreach (var b in beams)
@@ -229,9 +231,10 @@ internal static class MappingReviewDeck
             White, 20, bold: true, align: "r");
         LegendLine(43, "Matched", Green);
         LegendLine(490, "Unmatched", Gray);
+        shapes.Add(Shape(++id, "Visual review legend line", 1020, 153, 29, 0, "line", null, Stroke(Magenta, 3)));
         shapes.Add(Shape(++id, "Visual review legend marker", 1057, 145, 16, 16, "ellipse",
             new XElement(A + "noFill"), Stroke(Magenta, 1.5)));
-        Text(1096, 140, 470, 26, "Circled: visual candidate", Magenta, 17, bold: true);
+        Text(1096, 140, 470, 26, "Line + circle: visual candidate", Magenta, 17, bold: true);
         Text(1647, 140, 617, 26, "XY PLAN  /  +Y UP  /  SAME SCALE", Muted, 15, bold: true, align: "r");
         Plot(level.Revit, revitMatched, revitReview, 40, "REVIT  /  MARK", default);
         Plot(level.Etabs, etabsMatched, etabsReview, 1162,

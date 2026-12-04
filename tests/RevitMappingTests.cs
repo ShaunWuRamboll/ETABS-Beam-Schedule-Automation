@@ -27,6 +27,7 @@ internal static class RevitMappingTests
         TestInputAndWorkbook(directory, report, summary);
         TestMissingRevitWorkbook(directory);
         TestEndExtensionAndReview(directory);
+        TestOffsetVisualReview();
         Console.WriteLine("Revit seven-pass mapping, reader and workbook tests passed.");
     }
 
@@ -309,6 +310,37 @@ internal static class RevitMappingTests
         }
     }
 
+    private static void TestOffsetVisualReview()
+    {
+        var source = Beam("E", 0, 1000) with { Level = "Story3" };
+        var first = Beam("R1", 0, 1000, 100) with { Level = "3rd Storey" };
+        var second = Beam("R2", 0, 1000, 110) with { Level = "3rd Storey" };
+        var ambiguous = Apply(new[] { source }, first, second);
+        var pairs = ambiguous.VisualCandidates;
+        Check(ambiguous.Links.Count == 0 && pairs.Count == 2
+            && pairs.Select(pair => pair.Revit!.Reference).ToHashSet().SetEquals(new[] { "R1", "R2" })
+            && pairs.All(pair => pair.Pass == 3 && ambiguous.Ambiguities.Contains(pair)),
+            "Unmatched same-level offset ambiguities must enter Visual Review with their original audit reasons.");
+        var rows = MappingDecisionSheets.Rows(new MappingReview(ambiguous)).Visual.Skip(1).ToArray();
+        Check(rows.Length == 2 && rows.All(row => Equals(row[19], "Offset review")
+            && pairs.Any(pair => Equals(row[4], pair.Revit!.StableId) && Equals(row[13], pair.Reason))),
+            "Visual Review must report each offset candidate's original pass and reason.");
+        var crossLevel = Apply(new[] { source }, first, second with { Level = "4th Storey" });
+        Check(crossLevel.VisualCandidates.Count == 1 && crossLevel.VisualCandidates[0].Revit!.Reference == "R1",
+            "Cross-level offset ambiguities must not be added to Visual Review.");
+        var matchedSource = Apply(new[] { source }, first, second with
+        {
+            Start = second.Start + new BeamPoint(0, 100, 0), End = second.End + new BeamPoint(0, 100, 0)
+        });
+        Check(matchedSource.Links.Count == 1 && matchedSource.Ambiguities.Any(a => a.Revit?.Reference == "R2")
+            && matchedSource.VisualCandidates.Count == 0,
+            "An offset alternative must not enter Visual Review when its ETABS beam is assigned.");
+        var matchedTarget = Apply(new[] { source, Beam("E2", 0, 1000, 300) with { Level = "Story3" } }, first);
+        Check(matchedTarget.Links.Count == 1 && matchedTarget.Ambiguities.Any(a => a.Etabs?.Reference == "E2")
+            && matchedTarget.VisualCandidates.Count == 0,
+            "An offset alternative must not enter Visual Review when its Revit beam is assigned.");
+    }
+
     private static void TestEndExtensionAndReview(string directory)
     {
         var target = Beam("R-EXT", 0, 2000) with { Mark = "Revit extension", Level = "3rd Storey" };
@@ -363,9 +395,22 @@ internal static class RevitMappingTests
         using (var z = ZipFile.OpenRead(WriteDecisionFixture(Path.Combine(directory, "over-limit.xlsx"), overLimit)))
         using (var s = z.GetEntry("ppt/slides/slide2.xml")!.Open())
         {
-            var labels = XDocument.Load(s).Descendants().Where(e => e.Name.LocalName == "t").Select(e => e.Value).ToArray();
+            XNamespace pSlide = "http://schemas.openxmlformats.org/presentationml/2006/main";
+            XNamespace aSlide = "http://schemas.openxmlformats.org/drawingml/2006/main";
+            var slideXml = XDocument.Load(s);
+            var labels = slideXml.Descendants(aSlide + "t").Select(e => e.Value).ToArray();
             Check(labels.Contains("Revit extension / ETABS extension") && labels.Contains("66.67%") && labels.Count(t => t == "VR-001") == 3,
                 "The slide must show the beam pair and its longer-span overlap in the footer, plus both plan markers.");
+            string StrokeColor(string name) => (string)slideXml.Descendants(pSlide + "sp").Single(shape =>
+                (string?)shape.Element(pSlide + "nvSpPr")?.Element(pSlide + "cNvPr")?.Attribute("name") == name)
+                .Descendants(aSlide + "ln").Single().Element(aSlide + "solidFill")!.Element(aSlide + "srgbClr")!.Attribute("val")!;
+            var vrTextColor = (string)slideXml.Descendants(pSlide + "sp").First(shape =>
+                shape.Descendants(aSlide + "t").Any(text => text.Value == "VR-001"))
+                .Descendants(aSlide + "rPr").Single().Element(aSlide + "solidFill")!.Element(aSlide + "srgbClr")!.Attribute("val")!;
+            Check(StrokeColor(source.DisplayName) == vrTextColor && StrokeColor(target.DisplayName) == vrTextColor
+                && StrokeColor("Visual review legend line") == vrTextColor
+                && StrokeColor("Visual review legend marker") == vrTextColor,
+                "Both visual-review beam lines and the legend must match the VR text color.");
         }
         var boundary = Beam("R", 0, 2000);
         Check(Pass(Beam("E", -1500, 2000, 100), boundary) == 5
@@ -572,6 +617,12 @@ internal static class RevitMappingTests
             Check(Cell(linkRow, 1) == (string)summary.Rows[0][1]! && Cell(linkRow, 2) == "B1"
                 && Cell(linkRow, 3) == "Element ID 987654",
                 "The written mapping link must contain the correct ID, ETABS label and Revit reference.");
+            Check(Cell(header, 11) == "Max endpoint difference (mm)"
+                && appended.Descendants(X + "row").First().Descendants(X + "t")
+                    .Any(t => t.Value == "Max endpoint difference (mm)")
+                && double.Parse(Cell(linkRow, 11)!, CultureInfo.InvariantCulture)
+                    == mapped.Mapping!.Links.Single().Measurements.EndpointError,
+                "Both sheets must label the unchanged endpoint measurement as a difference.");
             string SettingValue(string name) => audit.Descendants(X + "row")
                 .Single(r => r.Elements(X + "c").ElementAtOrDefault(1)?.Value == name)
                 .Elements(X + "c").ElementAt(2).Value;

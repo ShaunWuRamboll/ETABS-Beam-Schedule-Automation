@@ -190,8 +190,8 @@ shortlisted using deterministic ties and their mean offsets are scored.
 Both 3D endpoints must be within the selected tolerance inclusive (10 mm by
 default), allowing reversed ends.
 For prototype parity, each translation is scored by greedily assigning endpoint
-pairs in ascending squared maximum endpoint error, using each line once.
-Candidates rank by pair count, then summed squared endpoint error. Equal votes,
+pairs in ascending squared maximum endpoint difference, using each line once.
+Candidates rank by pair count, then summed squared endpoint differences. Equal votes,
 pair errors and candidate scores keep the prototype's stable input/traversal
 order. The shortlist is a heuristic, not exhaustive registration. Duplicate
 endpoint counterparts/orientations and spatially distinct equal-count translation
@@ -239,7 +239,7 @@ chain neighbors and competing chain pairings are audited rather than forced.
 Every assigned link is **Matched**; later-pass provenance is recorded separately.
 
 With mapping enabled, **Beam summary** appends status, linked Revit references,
-group ID, review flag, Revit Marks, pass name and available endpoint error.
+group ID, review flag, Revit Marks, pass name and available maximum endpoint difference.
 Design, reinforcement and formula columns are neither moved nor changed.
 **Revit mapping** contains:
 
@@ -261,10 +261,11 @@ The companion PowerPoint opens with a slide summarizing the current mapping
 settings and run alignment. It then applies the review style: a navy level
 header, a color-coded legend, and framed Revit and ETABS panels with match counts.
 Each level has one zoomable slide with same-scale vector plans. Green lines are assigned, gray lines are
-unmatched, and magenta markers identify unresolved same-level end-extension
-alternatives. To enter the review queue, both beams must still be unmatched and
-pass the angle, lateral, vertical, and overlap checks. The projected end
-difference limits automatic assignment only; it is recorded with the reason
+unmatched, and magenta lines and markers identify unresolved same-level end-extension
+and ambiguous offset alternatives. To enter the review queue, both beams must
+still be unmatched and pass the angle, lateral, vertical, and overlap checks.
+Offset ambiguity reasons and the candidate pass are recorded in Excel. The projected
+end difference limits automatic assignment only; it is recorded with the reason
 in Excel. The slide footer lists review IDs, beam names, and longer-span
 overlap; Excel lists all candidates when a slide's footer runs out of room.
 
@@ -274,11 +275,20 @@ do not copy decision cells to a different run. Excel recalculates **Effective
 Links** using the run and stable beam IDs. Filter `Active` to `Yes` for the
 usable set: it includes all automatic groups plus non-conflicting accepted
 overrides. Conflicting or stale decisions stay inactive and are reported.
+If multiple candidates for the same ETABS beam are accepted, all conflicting
+accepts stay inactive in normal processing until the decisions are corrected.
+Multiple ETABS beams may still be accepted for the same Revit beam.
 Both sheets label the Revit display value **Revit mark name**; if a mark is
 missing, it falls back to the Revit ElementId. The review ID links each
 candidate to its PowerPoint annotations.
 
 Totals count **distinct model lines separately**, not segment-link rows.
+The export completion message reports full-model matched and unmatched counts,
+assigned segment links, visual-review candidate pairs in the exported review
+deck, and skipped-row reasons. If the deck is filtered to one level, its
+candidate count is limited to that level; mapping counts remain full-model.
+Skipped rows are excluded from the unmatched counts; see **Revit mapping**
+for the complete skipped-row audit.
 **Full match** means all valid lines are linked and none skipped; otherwise
 a non-empty alignment is **Partial alignment**.
 Neither label confirms structural identity. Review flags remain authoritative.
@@ -352,7 +362,7 @@ processed-workbook and IFC outputs:
 
 ```powershell
 dotnet run --project .\tests\BeamScheduleTests.csproj -c Release -- --post-review-workbooks `
-  "C:\path\Reviewed ETABS.xlsx" "C:\path\Processed ETABS.xlsx" "C:\path\BIMster IFC.xlsx"
+  "C:\path\Reviewed ETABS.xlsx" "C:\path\Processed ETABS.xlsx" "C:\path\Processed ETABS - IFC.xlsx"
 ```
 
 Append `--allow-one-to-many-test` to exercise conflicting accepted visual links,
